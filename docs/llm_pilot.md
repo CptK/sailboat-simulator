@@ -59,6 +59,44 @@ Important options (`--help` lists all):
 
 Test changes with Haiku or `--pilot scripted` first; Sonnet/Opus only for the real runs.
 
+These figures are from before prompt caching (added 2026-11-08). The system
+prompt (rules, chart description, memory note; about 1,700 tokens) is now cached:
+the first decision writes it (1.25x input price) and every later one reads it
+(0.1x, on Opus 5.5 0.05x). The images and instruments change every decision and
+are not cached. The breakpoint sits on the system prompt on purpose: the API's
+automatic caching would cache the last block, the instruments, and write anew
+every time. Expected savings: about 35-40% per run on Sonnet, about 20% on Opus
+(more of its cost is output). `run.json` and `decisions.jsonl` record
+`cache_read_tokens` / `cache_write_tokens`; `input_tokens` is only the uncached
+input, and `cost_usd` includes both.
+
+## Realtime mode
+
+`--mode realtime`: the boat sails on at wall-clock speed while the model thinks;
+the answer is acted on when it arrives, and the next request goes out right
+away (`--period` = least seconds between requests, default 0). Measured with the
+scripted pilot and fake latency (Landgraben, chart on): the simulation holds
+real time; rendering the images takes ~70 ms on the simulation thread, which it
+makes up afterwards. At 3 s latency a decision is acted on with the boat 2.6 m
+further on; at 8 s (Opus), 6.6 m and up to 130° turned. A pilot answering in
+under ~0.1 s stalls the simulation (an image per physics step): a fast pilot
+needs `--period 0.2` or so.
+
+**Turns apply to the autopilot course** (since 2026-11-08), not to the
+heading in the image. Before, an image taken while the boat was still turning
+made "turn 0" mean "back to where the bow pointed": the realtime Opus run
+`llm_landgraben_opus_realtime_stuck` undid its own turn that way and ran aground
+(the same happened 3-4 times in the paused Sonnet run `2026-11-06_09-57-50`).
+The instruments now show the autopilot course and, when the bow is 3° or more
+off it, where the course lies on the bearing scale; the chart's course line
+follows the autopilot course. Runs before this change used the old rule and a
+slightly different prompt.
+
+Each decision logs `applied_at` (t, position, heading, speed when acted on);
+`run.json` has `age_mean` / `age_max`. Check `sim_time` ≈ `wall_time` in
+`run.json`: if not, the computer did not keep up and the run was easier than
+real time.
+
 ## What a run writes
 
 Everything goes to `runs/llm_<scenario>_<date-time>/`:
@@ -130,7 +168,7 @@ python3 scripts/rescale_map.py kornaten 1:30 --dry-run          # change a map's
 - **More explicit instructions help a lot** ("to the north", "from east to west",
   "on the south side").
 
-## Findings so far (details in the blog post)
+## Findings so far (details in the blog post: https://cptk.github.io/blog/using-llms-to-steer-a-sailboat)
 
 - Single targets: works reliably with Haiku.
 - Full lap around the island: Opus did it once completely; Sonnet came close
@@ -162,6 +200,8 @@ Check any run against it (winding angle, sides, closest approach, gate):
 | `llm_landgraben_success_sonnet` | Sonnet 5.5 | 342° of the lap, stopped 9 m before the gate (old blue position) |
 | `llm_landgraben_2026-11-06_09-57-50` | Sonnet 5.5 | explicit instruction: right direction, green passed on the wrong side, stopped early |
 | `llm_landgraben_to-green` | Haiku 5.5 | "Sail to the green buoy", 57 s, < 1 cent (video in the blog) |
+| `llm_landgraben_sonnet_realtime_success` | Sonnet 5.5 | **realtime**, explicit instruction: 353° of the lap, blue passed correctly, green passed north (24 m), said "done" 5.6 m before the gate line; 2 brief land touches, $0.50 |
+| `llm_landgraben_2026_haiku_realtime_green-buoy` | Haiku 5.5 | **realtime**, no thinking: green buoy reached in 65.5 s, 54 decisions, 1 cent |
 
 Note: the blue buoy was moved to the channel centre (-52.9, 44.5) after the
 Sonnet "success" run; each run directory has its own `scenario.yaml`.
@@ -185,5 +225,3 @@ Sonnet "success" run; each run directory has its own `scenario.yaml`.
    are already close to that format. Not started: a ROS-free Gym env and the
    task DSL / demo generator.
 
-Blog post: `blog/using-llms-to-steer-a-sailboat/` (`index.md`, Jekyll copy
-`2026-11-06-using-llms-to-steer-a-sailboat.md`, media).

@@ -2,6 +2,7 @@
 
 import pytest
 
+from sail_pilot.observation import Decision
 from sail_pilot.sailing import wrap180
 from sail_pilot.task import Task, make_task
 
@@ -65,6 +66,18 @@ def test_realtime_mode_sails_on_while_the_pilot_thinks(make_run):
     assert len(times) >= 3
     # The next request goes out when the answer arrives: ~0.4 s of sailing apart.
     assert min(b - a for a, b in zip(times, times[1:])) >= 0.3
+    # Each decision is acted on ~0.4 s after its image, where the boat then was.
+    for d in result.decisions:
+        assert d.age == pytest.approx(0.4, abs=0.15)
+    assert result.summary()["age_max"] == pytest.approx(0.4, abs=0.15)
+
+
+def test_paused_mode_acts_on_a_decision_where_it_was_taken(make_run):
+    run = make_run(heading=0.0)
+    result = run.run(FakePilot(turn=10.0, delay=0.2), mode="paused", period=1.0, max_time=3.0)
+    for d in result.decisions:
+        assert d.age == 0.0
+        assert d.applied_at["heading"] == pytest.approx(d.heading_before, abs=0.1)
 
 
 # --- tasks --------------------------------------------------------------------
@@ -176,3 +189,39 @@ def test_an_ordinary_turn_is_not_a_tack(make_run):
     run = make_run(start=(0.0, -55.0), heading=130.0)
     run.run(Plan(lambda t: 90.0), mode="paused", period=2.0, max_time=10.0)
     assert run.maneuvers == [] and run.maneuver is None
+
+
+# --- turns apply to the autopilot course, not the momentary heading ---------------
+
+class TurnThenHold:
+    """Turns -40° once, then always answers "turn 0" (keep the course)."""
+
+    def __init__(self):
+        self.seen = []
+
+    def decide(self, obs):
+        self.seen.append(obs)
+        return Decision(t=obs.t, heading_before=obs.heading, course_before=obs.course,
+                        turn_deg=-40.0 if len(self.seen) == 1 else 0.0)
+
+
+def test_turn_zero_keeps_the_new_course_while_the_boat_is_still_turning(make_run):
+    # Landgraben, wind from 180°: heading 90° -> 50° is a plain turn, no tack.
+    # Asked again 0.3 s later, the bow has not come round yet; the old harness
+    # took "turn 0" from the image's heading and steered back to ~90°.
+    run = make_run(heading=90.0)
+    pilot = TurnThenHold()
+    result = run.run(pilot, mode="paused", period=0.3, max_time=1.5)
+    second = pilot.seen[1]
+    assert second.course == pytest.approx(50.0, abs=0.5)
+    assert abs(second.bow_off_course) > 10          # still turning
+    assert "lies at" in second.instruments_text("")
+    assert all(d.new_heading == pytest.approx(50.0, abs=0.5) for d in result.decisions)
+    assert run.desired_heading == pytest.approx(50.0, abs=0.5)
+
+
+def test_on_course_the_instruments_say_so(make_run):
+    run = make_run(heading=90.0)
+    obs = run.observe(1, [])
+    assert obs.course == pytest.approx(obs.heading, abs=1.0)
+    assert "(the bow is on it)" in obs.instruments_text("")

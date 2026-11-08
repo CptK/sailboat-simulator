@@ -108,6 +108,7 @@ class Result:
 
     def summary(self) -> dict:
         lat = [d.latency for d in self.decisions if not d.error]
+        ages = [d.age for d in self.decisions if d.age is not None]
         tokens_in = sum(d.input_tokens for d in self.decisions)
         tokens_out = sum(d.output_tokens for d in self.decisions)
         return {
@@ -123,7 +124,11 @@ class Result:
             "latency_mean": round(statistics.mean(lat), 2) if lat else None,
             "latency_p90": (round(sorted(lat)[int(0.9 * (len(lat) - 1))], 2) if lat else None),
             "latency_max": round(max(lat), 2) if lat else None,
+            "age_mean": round(statistics.mean(ages), 2) if ages else None,
+            "age_max": round(max(ages), 2) if ages else None,
             "input_tokens": tokens_in, "output_tokens": tokens_out,
+            "cache_read_tokens": sum(d.cache_read_tokens for d in self.decisions),
+            "cache_write_tokens": sum(d.cache_write_tokens for d in self.decisions),
         }
 
 
@@ -345,7 +350,7 @@ class PilotRun:
             yaw = float(self.sim.data.qpos[self.sim.qadr_yaw])
             chart = self.chart.render(x, y, yaw)
             chart = draw_wind(chart, self.chart, x, y, float(s["wind_dir"]))
-            chart = draw_course_line(chart, self.chart, x, y, float(s["heading"]))
+            chart = draw_course_line(chart, self.chart, x, y, float(self.desired_heading))
             chart = draw_north(draw_scale_and_position(chart, self.chart, x, y))
             chart_jpeg = jpeg_bytes(chart)
             chart_width = self.chart.width / self.chart._scale
@@ -362,6 +367,7 @@ class PilotRun:
             wind_from=float(s["wind_dir"]) % 360.0,
             wind_speed=float(s["wind_speed"]), colliding=bool(s["collision"]),
             east=float(s["x"]), north=float(s["y"]), instruction=self.task.instruction,
+            course=float(self.desired_heading),
             history=list(history[-HISTORY:]))
 
     def run(self, pilot, mode: str = "paused", period: float = 2.0, max_time: float = 300.0,
@@ -404,6 +410,11 @@ class PilotRun:
             """Act on a decision; True if the run should end."""
             nonlocal errors_in_row
             decisions.append(decision)
+            now = self.sim.get_status()
+            decision.applied_at = {"t": round(self.clock.t, 2), "east": round(now["x"], 2),
+                                   "north": round(now["y"], 2),
+                                   "heading": round(now["heading"], 1),
+                                   "speed": round(now["speed"], 2)}
             if decision.error:
                 errors_in_row += 1           # keep the course
             else:

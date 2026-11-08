@@ -23,6 +23,10 @@ PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00),
           "claude-sonnet-5": (2.00, 10.00), "claude-fable-5-1": (10.00, 50.00),
           "claude-fable-5": (10.00, 50.00), "claude-opus-4-8": (5.00, 25.00),
           "claude-haiku-4-5": (1.00, 5.00)}
+#: Prompt caching: a 5-minute cache write costs CACHE_WRITE x the input price,
+#: a read CACHE_READ x (0.1 unless listed).
+CACHE_WRITE = 1.25
+CACHE_READ = {"claude-opus-5-5": 0.05, "claude-fable-5-1": 0.025}
 
 #: How --no-thinking turns thinking off, per model: Sonnet 5.5 takes
 #: "between_tools" instead of "disabled"; on Opus 5.5 and Fable thinking cannot
@@ -90,9 +94,13 @@ Answer with:
 edge of the land meets the water against the distance marks, and from the \
 chart. Decide this before turn_deg: if it is under 20 m, turn away from the \
 land now, towards open water.
-- turn_deg: the course change in degrees, relative to the current heading: \
-positive turns to starboard (right), negative to port (left), 0 holds the \
-course. Between -180 and 180.
+- turn_deg: the course change in degrees, relative to the autopilot course \
+(in the instruments): positive turns to starboard (right), negative to port \
+(left), 0 keeps the course. Between -180 and 180. Normally the bow is on that \
+course, so this is the same as turning from where the bow points. While the \
+bow is still turning onto a new course, the instruments say where the course \
+lies on the bearing scale: to head for something you see at +5° when the \
+course lies at -10°, turn by +15°.
 - done: true only when the whole task is complete: its last step has actually \
 happened, not just about to. For example, "end between two buoys" is done \
 once the boat has sailed between them, not while it is approaching them."""
@@ -131,7 +139,7 @@ so far. The arrow is drawn much larger than the boat: it is about \
 {arrow:.0f} m long, the boat only {boat:.1f} m; the boat's exact position is \
 the small white dot near the back of the arrow, so judge distances to land \
 from that dot. The yellow line from the boat is your current course: where \
-the boat goes in the next {course:.0f} m if it holds this heading, with a \
+the boat goes in the next {course:.0f} m on the autopilot course, with a \
 tick every {tick:.0f} m. If it crosses land, you will hit that land: change \
 course before it does. When you pick a new heading, check the same way that \
 open water lies along it. The scale bar in the bottom-right corner shows a length in \
@@ -213,7 +221,12 @@ class ClaudePilot:
         request = dict(
             model=self.model,
             max_tokens=4096,
-            system=self.system_prompt(obs),
+            # The system prompt is the same for every decision of a run, so it
+            # is cached: written once, then read at a tenth of the price (or
+            # less). The breakpoint must sit here, not on the last block (the
+            # instruments, new every decision), or every request writes anew.
+            system=[{"type": "text", "text": self.system_prompt(obs),
+                     "cache_control": {"type": "ephemeral"}}],
             output_config=output_config,
             messages=[{"role": "user", "content": self.content(obs)}],
         )
@@ -224,7 +237,7 @@ class ClaudePilot:
     def decide(self, obs: Observation) -> Decision:
         import anthropic
 
-        decision = Decision(t=obs.t, heading_before=obs.heading)
+        decision = Decision(t=obs.t, heading_before=obs.heading, course_before=obs.course)
         start = time.monotonic()
         try:
             response = self.client.messages.create(**self.request(obs))
@@ -238,6 +251,9 @@ class ClaudePilot:
             decision.stop_reason = response.stop_reason or ""
             decision.input_tokens = response.usage.input_tokens
             decision.output_tokens = response.usage.output_tokens
+            decision.cache_read_tokens = getattr(response.usage, "cache_read_input_tokens", 0) or 0
+            decision.cache_write_tokens = (
+                getattr(response.usage, "cache_creation_input_tokens", 0) or 0)
             text = next((b.text for b in response.content if b.type == "text"), None)
             if response.stop_reason == "refusal":
                 decision.error = "the model declined to answer"
@@ -257,8 +273,11 @@ class ClaudePilot:
         return decision
 
 
-def estimate_cost(model: str | None, tokens_in: int, tokens_out: int) -> float | None:
+def estimate_cost(model: str | None, tokens_in: int, tokens_out: int,
+                  cache_read: int = 0, cache_write: int = 0) -> float | None:
+    """USD; tokens_in is the uncached input (the API's input_tokens)."""
     if model not in PRICES:
         return None
     pin, pout = PRICES[model]
-    return (tokens_in * pin + tokens_out * pout) / 1e6
+    cached = cache_write * CACHE_WRITE + cache_read * CACHE_READ.get(model, 0.1)
+    return ((tokens_in + cached) * pin + tokens_out * pout) / 1e6

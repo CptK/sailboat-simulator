@@ -210,6 +210,7 @@ def main(argv=None) -> int:
         entry = {"index": obs.index, "t": round(obs.t, 2), "image": str(frame.name),
                  "state": {"east": round(obs.east, 2), "north": round(obs.north, 2),
                            "heading": round(obs.heading, 1), "speed": round(obs.speed, 2),
+                           "course": None if obs.course is None else round(obs.course, 1),
                            "wind_from_rel": round(obs.wind_from_rel, 1),
                            "colliding": obs.colliding,
                            "true_land_ahead": (None if obs.true_land_ahead is None
@@ -251,7 +252,8 @@ def main(argv=None) -> int:
     summary["tacks"] = len(tacks)
     summary["tacks_failed"] = sum(1 for m in tacks if not m["outcome"].startswith("tacked"))
     model = args.model if args.pilot == "claude" else None
-    cost = estimate_cost(model, summary["input_tokens"], summary["output_tokens"])
+    cost = estimate_cost(model, summary["input_tokens"], summary["output_tokens"],
+                         summary["cache_read_tokens"], summary["cache_write_tokens"])
     summary["cost_usd"] = None if cost is None else round(cost, 4)
     with open(run_dir / "trace.csv", "w", newline="") as fh:
         writer = csv.writer(fh)
@@ -280,10 +282,16 @@ def main(argv=None) -> int:
     if summary["groundings"]:
         say(f"  ran aground {summary['groundings']} times, "
             f"{summary['time_aground']} s on land")
+    if args.mode == "realtime" and summary["age_mean"] is not None:
+        say(f"  decisions acted on {summary['age_mean']} s (mean), "
+            f"{summary['age_max']} s (max) after their image; "
+            f"simulated {summary['sim_time']} s in {summary['wall_time']} s wall")
     if summary["latency_mean"] is not None and args.pilot == "claude":
         say(f"  latency mean {summary['latency_mean']} s, p90 {summary['latency_p90']} s, "
             f"max {summary['latency_max']} s")
         say(f"  tokens {summary['input_tokens']} in / {summary['output_tokens']} out"
+            f" (cache: {summary['cache_read_tokens']} read, "
+            f"{summary['cache_write_tokens']} written)"
             + (f", about ${cost:.4f}" if cost is not None else ""))
     say(f"  {shown_path(run_dir)}/trajectory.png, decisions.jsonl, frames/")
 

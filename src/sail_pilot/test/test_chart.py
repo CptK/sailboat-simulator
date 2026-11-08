@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("rclpy", reason="needs the ROS environment (source install/setup.bash)")
 
-from pilot_helpers import FakePilot, fake_client  # noqa: E402
+from pilot_helpers import FakePilot, fake_client, system_of  # noqa: E402
 
 from sail_pilot.pilots.claude import ClaudePilot  # noqa: E402
 from sail_pilot.render import COURSE_LINE_M  # noqa: E402
@@ -53,8 +53,8 @@ def test_chart_has_scale_bar_dot_and_arrow_size(make_run):
     client, calls = fake_client(json.dumps({"observation": "x", "land_ahead": "none",
                                             "turn_deg": 0, "done": False}))
     ClaudePilot(client=client).decide(obs)
-    assert f"about {obs.arrow_length_m:.0f} m long" in calls[0]["system"]
-    assert "white dot" in calls[0]["system"]
+    assert f"about {obs.arrow_length_m:.0f} m long" in system_of(calls[0])
+    assert "white dot" in system_of(calls[0])
 
 
 def test_chart_course_line_runs_along_the_heading(make_run):
@@ -73,4 +73,4 @@ def test_chart_course_line_runs_along_the_heading(make_run):
     client, calls = fake_client(json.dumps({"observation": "x", "land_ahead": "20-50 m",
                                             "turn_deg": 0, "done": False}))
     ClaudePilot(client=client).decide(obs)
-    assert "yellow line from the boat is your current course" in calls[0]["system"]
+    assert "yellow line from the boat is your current course" in system_of(calls[0])

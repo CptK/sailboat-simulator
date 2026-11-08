@@ -41,8 +41,9 @@ class ScriptedPilot:
         if abs(off_wind) < NO_GO_DEG:
             course = (wind_from + math.copysign(NO_GO_DEG, off_wind or 1.0)) % 360.0
         dist = self.task.distance(obs.east, obs.north)
-        return Decision(t=obs.t, heading_before=obs.heading,
-                        turn_deg=wrap180(course - obs.heading),
+        base = obs.heading if obs.course is None else obs.course
+        return Decision(t=obs.t, heading_before=obs.heading, course_before=obs.course,
+                        turn_deg=wrap180(course - base),
                         observation=f"target bears {bearing:.0f}°, {dist:.0f} m away",
                         done=self.task.succeeded(obs.east, obs.north),
                         latency=time.monotonic() - start)

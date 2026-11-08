@@ -45,7 +45,14 @@ def fake_client(text=None, stop_reason="end_turn", raises=None):
             raise raises
         content = [] if text is None else [types.SimpleNamespace(type="text", text=text)]
         return types.SimpleNamespace(content=content, stop_reason=stop_reason,
-                                     usage=types.SimpleNamespace(input_tokens=900,
-                                                                 output_tokens=40))
+                                     usage=types.SimpleNamespace(
+                                         input_tokens=900, output_tokens=40,
+                                         cache_read_input_tokens=1500,
+                                         cache_creation_input_tokens=0))
     client = types.SimpleNamespace(messages=types.SimpleNamespace(create=create))
     return client, calls
+
+
+def system_of(request: dict) -> str:
+    """The system prompt's text of a recorded request."""
+    return "".join(block["text"] for block in request["system"])
