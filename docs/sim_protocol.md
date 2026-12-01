@@ -1,6 +1,6 @@
 # Simulator protocol
 
-Version **0.1** (draft). One small protocol that every simulator implements
+Version **0.2** (draft). One small protocol that every simulator implements
 (MuJoCo here, the Unity game in `unity-sailboat`) and every client speaks: the
 ROS stack through an adapter node, hackathon bots through a Python client
 without ROS, and training code through a Gymnasium wrapper. The design is in
@@ -10,6 +10,12 @@ the course format it carries is in [`scenarios/README.md`](../scenarios/README.m
 The messages are also Python models: [`src/sim_protocol`](../src/sim_protocol)
 (pydantic). Every JSON example on this page is checked against them by
 `pytest src/sim_protocol/test`.
+
+Changes from 0.1: `hello.protocol` is required; `load` takes an optional
+`name`; `loaded` lists the `buoys` that are not course marks, and
+`loaded.course.marks` only the marks the sequence uses; `race.next` after the
+finish is defined; a collision with such a buoy names `"buoy"`; a second
+client is refused.
 
 ## Contents
 
@@ -31,6 +37,9 @@ The messages are also Python models: [`src/sim_protocol`](../src/sim_protocol)
 - One JSON object per WebSocket text message, UTF-8.
 - One connection is one session: one loaded scenario, its boats, its clock.
   Closing the connection ends the session.
+- A simulator holds one session at a time (one controlling connection, see
+  [Open questions](#open-questions) 3). While it lasts, the simulator answers
+  any further connection with `error` `unsupported` (no `re`) and closes it.
 - Every message has a `type`. Every request from the client carries an integer
   `id`, chosen by the client; the simulator answers every request with exactly
   one reply carrying `re` (that `id`), in the order the requests came. Messages
@@ -95,7 +104,7 @@ Fields marked *opt* may be left out; their default is given.
 
 | Field | Type | |
 |---|---|---|
-| `protocol` | string | protocol version, e.g. `"0.1"` |
+| `protocol` | string | protocol version, e.g. `"0.2"`; required |
 | `client` | string | name and version of the client, for logs |
 | `mode` | `"lockstep"` \| `"realtime"` | fixed for the session |
 | `realtime_factor` | number, *opt* 1 | real time only: simulated seconds per wall second |
@@ -106,6 +115,7 @@ Fields marked *opt* may be left out; their default is given.
 | Field | Type | |
 |---|---|---|
 | `scenario` | string or object | a scenario name the simulator knows, or a whole scenario inline: the scenario YAML as JSON (`map`, `boat`, `wind`, `waypoints`, `course`, ...) |
+| `name` | string, *opt* | the name of an inline scenario, echoed in `loaded.scenario` (default `"inline"`; a scenario file has no name field, its name is its file name); ignored when `scenario` is a name |
 | `seed` | integer, *opt* 0 | seeds the weather: wind (gusts, shifts) and waves; see [Seeds](#seeds) |
 | `boats` | list, *opt* one boat `"boat"` at the scenario's start | the boats in the session, see below |
 | `options` | object, *opt* `{}` | simulator settings, see below |
@@ -185,9 +195,21 @@ Answered with `render`. Rendering never advances time.
 | `options` | list of strings | the `load` options it understands |
 | `max_boats` | integer | |
 
-**`loaded`**: `scenario` (its name), `map`, `boats` (in order, below),
-`course` (the course as in the scenario, `null` if it has none), `start_time`
-(seconds after reset of the start gun, `null` without a course).
+**`loaded`**: `scenario` (its name: the name it was loaded by, `load.name`,
+or `"inline"`), `map`, `boats` (in order, below), `course` (the course as in
+the scenario, `null` if it has none), `start_time` (seconds after reset of the
+start gun, `null` without a course), `buoys` (below).
+
+`course.marks` lists exactly the marks the sequence uses. A mark that no
+element uses is not placed in the world; to have a buoy there, make it one of
+the scenario's `buoys`.
+
+`buoys` lists every buoy in the world that is not a course mark: a map's own
+buoys (Unity's channel buoys and danger marks) and the scenario's `buoys`. They
+are obstacles for a planner. Each is in the scenario format's buoy form
+(`east`, `north`, `color`: a colour name or `[r, g, b]`) plus `radius`, the
+metres from (`east`, `north`) that the buoy reaches (its collision radius at the
+waterline). An empty list when there are none.
 
 Each boat in `loaded`: `id`, `controller`, `profile` (the physics profile it
 sails with, e.g. `"realistic"`, `"arcade"`), and `limits`, what the boat can
@@ -235,9 +257,11 @@ Boat state:
 | `race` | object or null | null without a course; otherwise below |
 
 Race state of a boat: `next` (index into the course sequence of the element to
-pass next; 0 = the start), `ocs` (over early, must return behind the start
+pass next; 0 = the start; once the boat has finished, the length of the
+sequence), `ocs` (over early, must return behind the start
 line), `finished`, `passed` (race clock at which each element was passed, null
-for those not yet), `mark_touches` (how often the boat touched a mark).
+for those not yet), `mark_touches` (how often the boat touched a course mark;
+buoys do not count).
 
 **`event`** (real time only, sent the moment it happens; in lockstep the same
 objects arrive in `observe.events`):
@@ -249,10 +273,11 @@ objects arrive in `observe.events`):
 | `boat` | string or null | the boat it happened to; null for `gun` |
 | `element` | integer or null | course element index, for race events |
 | `mark` | string or null | mark name, for `mark_touched` |
-| `other` | string or null | what the boat collided with: a boat id or an object kind |
+| `other` | string or null | what the boat collided with: a boat id, `"mark"` (a course mark), `"buoy"` (one of `loaded.buoys`), or another object kind the simulator names (Unity: `barrel`, `motorboat`, `whale`, `rock`, `object`) |
 
 Kinds: `gun`; `started`, `ocs`, `ocs_cleared`, `rounded`, `gate`, `finished`,
-`mark_touched` (race); `aground`, `afloat`, `collision`, `capsized`, `righted`.
+`mark_touched` (race: a course mark, which also gives a `collision` with
+`"mark"`); `aground`, `afloat`, `collision`, `capsized`, `righted`.
 `aground` and `capsized` are sent when the state begins, `afloat` and
 `righted` when it ends.
 
@@ -319,6 +344,7 @@ session is in the same state as before it. Codes:
 | `unknown_boat` | a boat id not in the session | stays |
 | `wrong_mode` | `step` in real time | stays |
 | `unsupported` | an option, camera or feature this simulator lacks (e.g. `render` when headless) | stays |
+| `unsupported` | a second client connects while a session lasts (no `re`) | that connection closed |
 | `internal` | the simulator failed | closed |
 
 Values out of the protocol's range are errors, not clamped: a sign or unit
@@ -338,11 +364,11 @@ simulator ←. With MuJoCo the same session would load a scenario file such as
 
 →
 ```json
-{"type": "hello", "id": 1, "protocol": "0.1", "client": "example-bot/0.1", "mode": "lockstep"}
+{"type": "hello", "id": 1, "protocol": "0.2", "client": "example-bot/0.1", "mode": "lockstep"}
 ```
 ←
 ```json
-{"type": "hello", "re": 1, "protocol": "0.1", "simulator": "unity-sailboat",
+{"type": "hello", "re": 1, "protocol": "0.2", "simulator": "unity-sailboat",
  "simulator_version": "8173c84", "mode": "lockstep", "tick": 0.02,
  "cameras": ["onboard", "chase", "chart"],
  "options": ["physics", "hazards", "wave_height", "boat_collisions", "randomise_hazards"],
@@ -368,7 +394,8 @@ simulator ←. With MuJoCo the same session would load a scenario file such as
                          {"round": "m1", "side": "starboard", "via": [[78, 72]]},
                          {"round": "m2", "side": "port"},
                          {"round": "m3", "side": "starboard"},
-                         {"finish": ["finish-boat", "finish-pin"], "via": [[132, -224], [108, -268]]}]}}
+                         {"finish": ["finish-boat", "finish-pin"], "via": [[132, -224], [108, -268]]}]},
+ "buoys": []}
 ```
 →
 ```json
@@ -440,7 +467,7 @@ an observation five times a second.
 
 →
 ```json
-{"type": "hello", "id": 1, "protocol": "0.1", "client": "event-bot/0.1", "mode": "realtime", "observe_hz": 5}
+{"type": "hello", "id": 1, "protocol": "0.2", "client": "event-bot/0.1", "mode": "realtime", "observe_hz": 5}
 ```
 →
 ```json
@@ -474,6 +501,35 @@ here only to keep the example short)
 {"type": "event", "time": 39.1, "kind": "rounded", "boat": "blue", "element": 1}
 ```
 
+An inline scenario on Unity's Island Sprint map with a name, its own course
+and a buoy to keep clear of. The buoy comes back in `loaded.buoys` with the
+radius it has in Unity; the course comes back as sent (every mark is used).
+
+→
+```json
+{"type": "load", "id": 2, "name": "sprint_short",
+ "scenario": {"map": "sprint", "boat": {"east": -45, "north": 0}, "wind": {"direction": 0, "speed": 8},
+              "waypoints": [[145, 45], [-10, 40]],
+              "buoys": [{"east": 70, "north": 16, "color": "yellow"}],
+              "course": {"marks": {"pin": [0, 25], "committee": [0, -25], "top": [145, 32],
+                                   "fin_a": [-20, 60], "fin_b": [-20, 20]},
+                         "sequence": [{"start": ["pin", "committee"], "time": 5},
+                                      {"round": "top", "side": "port"},
+                                      {"finish": ["fin_a", "fin_b"]}]}}}
+```
+←
+```json
+{"type": "loaded", "re": 2, "scenario": "sprint_short", "map": "sprint", "start_time": 5,
+ "boats": [{"id": "boat", "controller": "external", "profile": "arcade",
+            "limits": {"rudder_max": 35, "boom_range": [5, 85], "rudder_rate": 70, "sheet_rate": 60}}],
+ "course": {"marks": {"pin": [0, 25], "committee": [0, -25], "top": [145, 32],
+                      "fin_a": [-20, 60], "fin_b": [-20, 20]},
+            "sequence": [{"start": ["pin", "committee"], "time": 5},
+                         {"round": "top", "side": "port"},
+                         {"finish": ["fin_a", "fin_b"]}]},
+ "buoys": [{"east": 70, "north": 16, "color": "yellow", "radius": 0.8}]}
+```
+
 Errors: a client of another major version, and a lockstep request in real
 time.
 
@@ -484,7 +540,7 @@ time.
 ← (then the simulator closes the connection)
 ```json
 {"type": "error", "re": 1, "code": "version_mismatch",
- "message": "client speaks protocol 1.0, this simulator speaks 0.1"}
+ "message": "client speaks protocol 1.0, this simulator speaks 0.2"}
 ```
 →
 ```json
@@ -505,7 +561,7 @@ listed.
 |---|---|---|
 | `east`, `north` | `BoatInfo.x`, `.y` | `position.x`, `position.z` |
 | `velocity` | `BoatInfo.velocity_x`, `.velocity_y` | rigid body velocity x, z |
-| `speed` | `BoatInfo.velocity_magnitude` | `speedMps` |
+| `speed` | `BoatInfo.velocity_magnitude` | horizontal speed over ground, \|(x, z)\| of the rigid body's velocity (not `speedMps`, the signed speed along the bow) |
 | `heading` | `BoatInfo.heading`, `/sense/heading` | `headingDeg` |
 | `yaw_rate` (deg/s, + = clockwise) | `BoatInfo.yaw_rate`: rad/s, + = clockwise as published (see open questions) | angular velocity about y, in deg/s |
 | `rudder` | `RudderAngle.angle`, `BoatInfo.rudder_angle` | `SetAction(rudder = deg / maxRudderAngle)`, clamped to [−1, 1]; reported `rudderAngleDeg` |
@@ -517,10 +573,11 @@ listed.
 | `depth` | — (MuJoCo: null) | `waterDepth` |
 | `aground` | `/sense/collision` | keel or hull on the seabed |
 | `capsized` | — (false) | `capsized` |
-| `race.next`, `ocs`, `finished`, `passed` | — (race logic in the stack: roadmap step 6) | `RaceEntrant.NextWaypoint`, `Ocs`, `Finished`, `PassTimes` |
+| `race.next`, `ocs`, `finished`, `passed` | — (race logic in the stack: roadmap step 6) | `RaceEntrant.NextWaypoint` (course length once `Finished`), `Ocs`, `Finished`, `PassTimes` |
+| `loaded.buoys` | — | `RaceMapDefinition.marks` the course does not use (channel buoys, danger marks) and the scenario's `buoys`, spawned as `FloatingMark`s |
 | `race_clock` | — | `RaceManager.RaceClock` |
 | `time` | the simulated `/clock` | `EnvironmentManager.SimTime` |
-| `load.scenario` | `/env/create` (`EnvironmentCreation`) + map name | built in: `"sprint"` (`RaceMaps.Sprint`), `"archipelago"` (`RaceMaps.Archipelago`); a scenario file only after shared maps (roadmap step 7), as a `RaceMapDefinition` (course mapping in `scenarios/README.md`) |
+| `load.scenario` | `/env/create` (`EnvironmentCreation`) + map name | built in: `"sprint"` (`RaceMaps.Sprint`), `"archipelago"` (`RaceMaps.Archipelago`); inline: a scenario on one of those maps (`"map": "sprint"` or `"archipelago"`), built as a `RaceMapDefinition` (course mapping in `scenarios/README.md`); scenarios on the KML maps only after shared maps (roadmap step 7) |
 | `reset` | `/env/reset_simulation` | `SailboatEnv.ResetEpisode(windSeed: seed, waveSeed: seed + 1)` |
 | `load.options.boat_collisions` | — (one boat) | `GameBootstrap.SetBoatCollisions` |
 | `controller: "builtin"` / `"human"` | — | `CourseAutopilot` / the keyboard's `IBoatControlSource` |

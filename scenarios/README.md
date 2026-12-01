@@ -137,6 +137,11 @@ either; add buoys at the same positions to see them.
 `countdownSeconds`, `rounding_radius` → `RaceManager.roundingRadius`, marks →
 `MarkSpec` at (x, z) = (east, north), its kind taken from its first use (line
 ends: `StartPin` / `CommitteeBoat`, gate ends: `GateMark`, rounded: `CourseMark`).
+Which end of a line is drawn as the committee boat (Unity: the starboard end,
+seen crossing the line) is visual only: the rules treat both ends alike, and the
+order the ends are written in changes nothing. Buoys become floating marks
+that boats can hit and the built-in bot steers round; they are not course
+marks.
 
 ## Depth (proposal, not implemented)
 

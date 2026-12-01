@@ -5,6 +5,7 @@ pytest
 stable_baselines3
 imageio[ffmpeg]
 pydantic
+websockets
 shapely
 scipy
 matplotlib

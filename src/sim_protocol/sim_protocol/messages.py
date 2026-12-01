@@ -22,14 +22,14 @@ from typing import Annotated, Any, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 __all__ = [
-    "PROTOCOL_VERSION", "Action", "ApparentWind", "BoatSpec", "BoatState", "Event", "RaceState",
+    "PROTOCOL_VERSION", "Action", "ApparentWind", "BoatSpec", "BoatState", "Buoy", "Event", "RaceState",
     "BoatLimits", "LoadedBoat", "StartPose", "Vector", "Wind",
     "Hello", "Load", "Reset", "Act", "Step", "Observe", "Render", "ClientMessage",
     "SimHello", "Loaded", "Ok", "Observation", "EventMessage", "Image", "Error", "SimMessage",
     "CLIENT_MESSAGE", "SIM_MESSAGE", "parse_client", "parse_sim", "version_compatible",
 ]
 
-PROTOCOL_VERSION = "0.1"
+PROTOCOL_VERSION = "0.2"
 
 BoatId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")]
 Mode = Literal["lockstep", "realtime"]
@@ -37,6 +37,8 @@ Camera = Literal["onboard", "chase", "chart"]
 ImageFormat = Literal["jpeg", "png"]
 Degrees360 = Annotated[float, Field(ge=0, le=360)]
 Controller = Literal["external", "builtin", "human"]
+ColorName = Literal["orange", "red", "green", "yellow", "blue", "white", "black"]   # scripts/scenario.py COLORS
+Unit = Annotated[float, Field(ge=0, le=1)]
 
 
 class _Model(BaseModel):
@@ -74,6 +76,14 @@ class BoatSpec(_Model):
     controller: Controller = "external"
 
 
+class Buoy(_Model):
+    """A buoy in the world that is not a course mark: an obstacle (scenario buoy form, plus a radius)."""
+    east: float
+    north: float
+    color: ColorName | tuple[Unit, Unit, Unit]    # as in a scenario file: a colour name or [r, g, b]
+    radius: float = Field(gt=0)                   # m, how far from (east, north) the buoy reaches
+
+
 class BoatLimits(_Model):
     """What a boat can do; commands beyond it saturate there."""
     rudder_max: float = Field(gt=0, le=45)               # deg, either way
@@ -95,7 +105,7 @@ class Action(_Model):
 
 
 class RaceState(_Model):
-    next: int = Field(ge=0)               # course element to pass next, 0 = start
+    next: int = Field(ge=0)               # course element to pass next, 0 = start; length of the sequence once finished
     ocs: bool
     finished: bool
     passed: list[float | None]            # race clock per element, null until passed
@@ -148,7 +158,7 @@ class _Request(_Model):
 
 class Hello(_Request):
     type: Literal["hello"] = "hello"
-    protocol: str = PROTOCOL_VERSION
+    protocol: str                         # required: the version the client speaks, e.g. PROTOCOL_VERSION
     client: str
     mode: Mode
     realtime_factor: float = Field(1.0, gt=0)
@@ -158,6 +168,7 @@ class Hello(_Request):
 class Load(_Request):
     type: Literal["load"] = "load"
     scenario: str | dict[str, Any]        # a name, or the scenario YAML as JSON
+    name: str | None = Field(None, min_length=1)   # an inline scenario's name, echoed in loaded.scenario
     seed: int = 0
     boats: list[BoatSpec] | None = None
     options: dict[str, Any] = Field(default_factory=dict)
@@ -217,8 +228,9 @@ class Loaded(_Model):
     scenario: str
     map: str
     boats: list[LoadedBoat]
-    course: dict[str, Any] | None         # as in the scenario file (scenarios/README.md)
+    course: dict[str, Any] | None         # as in the scenario file (scenarios/README.md); marks: those the sequence uses
     start_time: float | None              # s after reset of the start gun
+    buoys: list[Buoy]                     # every other buoy in the world (obstacles), may be empty
 
 
 class Ok(_Model):

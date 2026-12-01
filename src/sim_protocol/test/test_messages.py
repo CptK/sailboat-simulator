@@ -67,10 +67,12 @@ def test_spec_course_example_is_a_valid_course():
     # Unity's Island Sprint, written in the scenario course format, passes its checks.
     from scenario import _course
 
-    loaded = next(m for _, m in EXAMPLES if m["type"] == "loaded")
-    course = _course(loaded["course"])
-    assert course.start_time == loaded["start_time"]
+    loaded = [m for _, m in EXAMPLES if m["type"] == "loaded"]
+    course = _course(loaded[0]["course"])
+    assert course.start_time == loaded[0]["start_time"]
     assert [e.side for e in course.sequence if e.kind == "round"] == ["starboard", "port", "starboard"]
+    for m in loaded[1:]:                                 # every other course example passes too
+        assert _course(m["course"]).start_time == m["start_time"]
 
 
 def test_loaded_boats_carry_their_limits():
@@ -106,6 +108,8 @@ def test_directions_are_kept_apart():
     {"type": "render", "id": 1, "boat": "blue", "camera": "drone"},
     {"type": "fly", "id": 1},
     {"type": "hello", "id": 1, "client": "x", "mode": "turbo"},
+    {"type": "hello", "id": 1, "client": "x", "mode": "lockstep"},          # protocol is required
+    {"type": "load", "id": 1, "scenario": {"map": "sprint"}, "name": ""},
 ])
 def test_bad_requests_are_refused(message):
     with pytest.raises(ValidationError):
@@ -118,13 +122,34 @@ def test_unknown_fields_are_ignored():
 
 
 def test_defaults():
-    hello = Hello(id=1, client="bot", mode="lockstep")
-    assert hello.protocol == PROTOCOL_VERSION and hello.observe_hz == 0
+    hello = Hello(id=1, protocol=PROTOCOL_VERSION, client="bot", mode="lockstep")
+    assert hello.observe_hz == 0 and hello.realtime_factor == 1
     action = Action(rudder=-10)
     assert action.sail is None                       # keep the last sail setting
     obs = parse_sim({"type": "observe", "time": 0, "race_clock": None,
                      "wind": {"direction": 0, "speed": 3}, "boats": {}})
     assert isinstance(obs, Observation) and obs.re is None and obs.events == []
+
+
+def test_hello_needs_a_protocol_version():
+    with pytest.raises(ValidationError):
+        Hello(id=1, client="bot", mode="lockstep")
+    assert PROTOCOL_VERSION == "0.2"
+
+
+def test_load_name_and_loaded_buoys():
+    load = parse_client({"type": "load", "id": 2, "name": "pond", "scenario": {"map": "sprint"}})
+    assert load.name == "pond"
+    assert parse_client({"type": "load", "id": 2, "scenario": "sprint"}).name is None
+    loaded = {"type": "loaded", "re": 2, "scenario": "pond", "map": "sprint", "boats": [], "course": None,
+              "start_time": None, "buoys": [{"east": 1, "north": 2, "color": "red", "radius": 0.8},
+                                            {"east": 3, "north": 4, "color": [0.1, 0.2, 0.3], "radius": 0.8}]}
+    assert parse_sim(loaded).buoys[1].color == (0.1, 0.2, 0.3)
+    for bad in ({"color": "purple"}, {"color": [2, 0, 0]}, {"radius": 0}):
+        with pytest.raises(ValidationError):
+            parse_sim({**loaded, "buoys": [{"east": 1, "north": 2, "color": "red", "radius": 0.8, **bad}]})
+    with pytest.raises(ValidationError):                 # buoys are part of every loaded (may be empty)
+        parse_sim({k: v for k, v in loaded.items() if k != "buoys"})
 
 
 def test_json_round_trip():
@@ -138,6 +163,7 @@ def test_json_round_trip():
 @pytest.mark.parametrize("client, simulator, ok", [
     ("0.1", "0.1", True),
     ("0.2", "0.1", False),       # major 0: minor must match
+    ("0.1", "0.2", False),
     ("1.0", "0.1", False),
     ("1.0", "1.2", True),        # older minor of the same major
     ("1.3", "1.2", False),
