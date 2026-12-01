@@ -66,6 +66,24 @@ def test_scenario_positions_and_planner_distances_scale():
     assert "max_leg_distance: 240   # large map" in out
 
 
+def test_course_positions_and_rounding_radius_scale():
+    course = """course:
+  rounding_radius: 40
+  marks:
+    pin: [10, -62]
+    top: {east: 10, north: 76}
+  sequence:
+    - {start: [pin, top], time: 20}
+    - {round: top, side: port, via: [[50, 52], [-64, 20]]}
+"""
+    out = rescale_scenario_text(course, 0.5)
+    assert "rounding_radius: 20" in out
+    assert "pin: [5, -31]" in out
+    assert "top: {east: 5, north: 38}" in out
+    assert "time: 20" in out                         # seconds, not a distance
+    assert "via: [[25, 26], [-32, 10]]" in out
+
+
 def test_scenario_text_that_is_not_a_position_is_untouched():
     out = rescale_scenario_text(SCENARIO, 2.0)
     assert "about 100 x 50 m, east: 10 should not change." in out    # description

@@ -1,0 +1,41 @@
+description: >
+  A race lap of the Landgraben pond (wind from the south), laid out like the
+  Unity game's courses. Start on a north-south line in the southern basin,
+  reach east to the red mark, run north through a gate in the narrow east
+  channel, round the top mark and beat back south through the wide west
+  channel to finish. All marks are left to port. The via points steer the
+  planner round the island; they are hints, not rules. The waypoints are the
+  same lap for the current navigation stack, which does not read the course
+  yet.
+map: landgraben
+boat: {east: -2, north: -52}
+wind: {direction: 180, speed: 4}
+waypoints:
+  - [50, -50]       # outside the red mark
+  - [56.5, 0]       # through the gate
+  - [50, 52]
+  - [10, 82]        # north of the top mark
+  - [-64, 20]       # down the west channel
+  - [-16, -36]      # across the finish line
+planner:
+  grid_spacing: 12
+video:
+  speedup: 4
+  fps: 30
+course:
+  rounding_radius: 40      # the pond is small; Unity's default of 250 m is for open water
+  marks:
+    pin: [10, -62]
+    committee: [10, -42]
+    red: [44, -44]
+    gate_w: [52, 0]
+    gate_e: [61, 0]
+    top: [10, 76]
+    finish_pin: [-25, -30]
+    finish_boat: [-8, -30]
+  sequence:
+    - {start: [pin, committee], time: 20}             # gun 20 s after reset; cross eastwards
+    - {round: red, side: port}
+    - {gate: [gate_w, gate_e]}                         # northwards
+    - {round: top, side: port, via: [[50, 52]]}        # round the island's north-east corner
+    - {finish: [finish_pin, finish_boat], via: [[-64, 20], [-50, -15]]}   # southwards

@@ -20,13 +20,28 @@ A scenario is one file in scenarios/ (or anywhere, given by path):
       speedup: 4               # simulated seconds per video second (default 4)
       fps: 30                  # frames per second of video (default 30)
       enabled: true            # false: record the run, render no video
+    course:                                         # optional: a race (see below)
+      marks: {pin: [0, -60], boat: [0, -40], top: [10, 76]}
+      sequence:
+        - {start: [pin, boat], time: 20}
+        - {round: top, side: port, via: [[50, 52]]}
+        - {finish: [pin, boat]}
 
 Positions are local (east, north) metres of the map, as scripts/render_maps.py
 shows them. `load_scenario` checks the file's structure; `check_positions`
-checks that the boat, buoys and via points are on water.
+checks that the boat, buoys, via points, course marks and course via points
+are on water.
+
+A course states the racing rules: what counts as passing each element is
+defined in scenarios/README.md ("Course"), and matches the Unity game's
+RaceManager. `waypoints` stay what the current navigation stack sails; the
+course is what a race is judged by. The loader checks the course is
+well-formed (names, order, sides, and that every line is crossed at an angle);
+it does not judge a race.
 """
 
 import math
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,7 +79,29 @@ PLANNER_MARGIN = 2.0
 #: floating point decides either way; that is not a mistake worth refusing.
 LAND_TOLERANCE = 0.5
 
-_TOP_KEYS = {"description", "map", "boat", "wind", "buoys", "waypoints", "planner", "video"}
+#: RaceManager.roundingRadius in the Unity game: how far from a mark a crossing
+#: of its rounding ray still counts (m).
+DEFAULT_ROUNDING_RADIUS = 250.0
+#: Shortest start, finish or gate line, and shortest leg between two course
+#: elements (m). Below this the crossing direction is not well defined.
+MIN_LINE_LENGTH = 1.0
+MIN_LEG_LENGTH = 1.0
+#: Smallest angle (degrees) between a line and the leg that crosses it. A leg
+#: that runs along its line makes "crossed in the course direction" ambiguous.
+MIN_CROSSING_ANGLE = 10.0
+
+COURSE_KINDS = ("start", "round", "gate", "finish")
+#: Mark names: a letter, then letters, digits, _ or -. Plain words survive a
+#: round trip through YAML and JSON and read well in events ("rounded top").
+MARK_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+SIDES = ("port", "starboard")
+
+_TOP_KEYS = {"description", "map", "boat", "wind", "buoys", "waypoints", "planner", "video",
+             "course"}
+_COURSE_KEYS = {"marks", "sequence", "rounding_radius"}
+#: Keys allowed next to each kind of course element.
+_ELEMENT_KEYS = {"start": {"time"}, "round": {"side", "via"}, "gate": {"via"},
+                 "finish": {"via"}}
 _PLANNER_KEYS = {"grid_spacing", "max_leg_distance", "planning_delay"}
 _VIDEO_KEYS = {"speedup", "fps", "enabled"}
 
@@ -79,6 +116,59 @@ class Buoy:
     north: float
     rgb: tuple[float, float, float]
     color: str | None = None      # the colour's name, if it was given by name
+
+
+@dataclass
+class CourseElement:
+    """One thing to pass, in course order.
+
+    kind: "start" | "round" | "gate" | "finish".
+    marks: the mark to round, or the two ends of a line or gate (mark names).
+    side: for "round", the side the mark is left on: "port" (the boat turns
+        counter-clockwise round it, seen from above) or "starboard" (clockwise).
+    via: soft points to sail through on the way to this element. Planner hints
+        only: the rules never look at them.
+    """
+    kind: str
+    marks: tuple[str, ...]
+    side: str | None = None
+    via: list[tuple[float, float]] = field(default_factory=list)
+
+    @property
+    def is_line(self) -> bool:
+        return self.kind != "round"
+
+
+@dataclass
+class Course:
+    """A race: named marks and the elements to pass, start first, finish last."""
+    marks: dict[str, tuple[float, float]]
+    sequence: list[CourseElement]
+    start_time: float = 0.0       # sim seconds after reset at which the start gun fires
+    rounding_radius: float = DEFAULT_ROUNDING_RADIUS
+
+    def point(self, i: int) -> tuple[float, float]:
+        """Element i's position: the mark, or the middle of the line or gate."""
+        ends = [self.marks[m] for m in self.sequence[i].marks]
+        return (sum(e[0] for e in ends) / len(ends), sum(e[1] for e in ends) / len(ends))
+
+    def leg_directions(self, i: int) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Unit directions of the legs into and out of element i.
+
+        Legs run between element points (marks, line middles), never via
+        points. Before the start the leg comes from the south, after the
+        finish it goes on north: RaceManager's convention.
+        """
+        n = len(self.sequence)
+        here = self.point(i)
+        prev = self.point(i - 1) if i > 0 else (here[0], here[1] - 1.0)
+        nxt = self.point(i + 1) if i < n - 1 else (here[0], here[1] + 1.0)
+        return _unit(here[0] - prev[0], here[1] - prev[1]), _unit(nxt[0] - here[0], nxt[1] - here[1])
+
+
+def _unit(x: float, y: float) -> tuple[float, float]:
+    length = math.hypot(x, y)
+    return (x / length, y / length) if length > 0 else (0.0, 0.0)
 
 
 @dataclass
@@ -97,6 +187,7 @@ class Scenario:
     video_speedup: float = DEFAULT_VIDEO_SPEEDUP
     video_fps: float = DEFAULT_VIDEO_FPS
     video_enabled: bool = True
+    course: Course | None = None
     path: Path | None = None
 
 
@@ -157,6 +248,140 @@ def _buoy(value, where: str) -> Buoy:
         name = next((n for n, c in COLORS.items() if c == rgb), None)
         return Buoy(east, north, rgb, name)
     raise ScenarioError(f"{where}: color must be a name or [r, g, b], got {color!r}")
+
+
+def _mark_names(value, where: str, count: int) -> tuple[str, ...]:
+    """One mark name (count 1) or a list of two (count 2)."""
+    names = [value] if count == 1 else value
+    if count == 2 and not (isinstance(value, list) and len(value) == 2):
+        raise ScenarioError(f"{where}: expected two mark names [a, b], got {value!r}")
+    for name in names:
+        if not isinstance(name, str) or not name:
+            raise ScenarioError(f"{where}: expected a mark name, got {name!r}")
+    if count == 2 and names[0] == names[1]:
+        raise ScenarioError(f"{where}: a line needs two different marks, got {names[0]!r} twice")
+    return tuple(names)
+
+
+def _course_element(value, where: str) -> tuple[CourseElement, float | None]:
+    """One sequence entry, e.g. {round: top, side: port}; and the start time, if any."""
+    if not isinstance(value, dict):
+        raise ScenarioError(f"{where}: expected a mapping such as {{round: <mark>, side: port}}, "
+                            f"got {value!r}")
+    kinds = [k for k in COURSE_KINDS if k in value]
+    if len(kinds) != 1:
+        raise ScenarioError(f"{where}: expected exactly one of {', '.join(COURSE_KINDS)}, "
+                            f"got keys {sorted(map(str, value))}")
+    kind = kinds[0]
+    where = f"{where} ({kind})"
+    extra = set(value) - {kind} - _ELEMENT_KEYS[kind]
+    if extra:
+        allowed = ", ".join(sorted(_ELEMENT_KEYS[kind])) or "nothing else"
+        raise ScenarioError(f"{where}: unknown key(s) {sorted(map(str, extra))} (allowed: {allowed})")
+
+    marks = _mark_names(value[kind], where, 1 if kind == "round" else 2)
+    side = None
+    if kind == "round":
+        side = value.get("side")
+        if side not in SIDES:
+            raise ScenarioError(f"{where}: side must be port or starboard, got {side!r}")
+    via = value.get("via") or []
+    if not isinstance(via, list):
+        raise ScenarioError(f"{where}: via must be a list of [east, north]")
+    via = [_position(v, f"{where} via {j + 1}") for j, v in enumerate(via)]
+    time = _number(value["time"], f"{where} time", 0.0) if "time" in value else None
+    return CourseElement(kind, marks, side, via), time
+
+
+def _course(value) -> Course:
+    """The `course:` section: marks, sequence, rounding_radius."""
+    if not isinstance(value, dict):
+        raise ScenarioError("course: expected a mapping with marks and sequence")
+    extra = set(value) - _COURSE_KEYS
+    if extra:
+        raise ScenarioError(f"course: unknown key(s) {sorted(map(str, extra))} "
+                            f"(allowed: {', '.join(sorted(_COURSE_KEYS))})")
+    missing = {"marks", "sequence"} - set(value)
+    if missing:
+        raise ScenarioError(f"course: missing required key(s) {sorted(missing)}")
+
+    raw_marks = value["marks"]
+    if not isinstance(raw_marks, dict) or not raw_marks:
+        raise ScenarioError("course marks: expected a mapping of name: [east, north]")
+    marks = {}
+    for name, pos in raw_marks.items():
+        if not isinstance(name, str) or not MARK_NAME.fullmatch(name):
+            raise ScenarioError(f"course marks: {name!r} is not a mark name (a letter, then "
+                                f"letters, digits, _ or -)")
+        marks[name] = _position(pos, f"course mark {name}")
+
+    raw_sequence = value["sequence"]
+    if not isinstance(raw_sequence, list) or len(raw_sequence) < 2:
+        raise ScenarioError("course sequence: expected a list from a start to a finish")
+    sequence, start_time = [], 0.0
+    for i, raw in enumerate(raw_sequence):
+        element, time = _course_element(raw, f"course element {i + 1}")
+        if time is not None:
+            start_time = time
+        for name in element.marks:
+            if name not in marks:
+                raise ScenarioError(f"course element {i + 1} ({element.kind}): no mark {name!r} "
+                                    f"(marks: {', '.join(marks)})")
+        sequence.append(element)
+
+    n = len(sequence)
+    for i, element in enumerate(sequence):
+        expected = "start" if i == 0 else "finish" if i == n - 1 else None
+        if expected and element.kind != expected:
+            raise ScenarioError(f"course element {i + 1}: the course must "
+                                f"{'begin' if i == 0 else 'end'} with a {expected}, "
+                                f"got {element.kind}")
+        if not expected and element.kind in ("start", "finish"):
+            raise ScenarioError(f"course element {i + 1}: a {element.kind} may only come "
+                                f"{'first' if element.kind == 'start' else 'last'}")
+    if sequence[0].via:
+        raise ScenarioError("course element 1 (start): via points lead to an element; "
+                            "the start has none")
+
+    radius = _number(value.get("rounding_radius", DEFAULT_ROUNDING_RADIUS),
+                     "course rounding_radius", 0.0)
+    if radius <= 0:
+        raise ScenarioError(f"course rounding_radius: must be positive, got {radius:g}")
+    course = Course(marks, sequence, start_time, radius)
+    _check_course_geometry(course)
+    return course
+
+
+def _check_course_geometry(course: Course) -> None:
+    """Lines long enough, legs long enough, every line crossed at an angle."""
+    for i, element in enumerate(course.sequence):
+        where = f"course element {i + 1} ({element.kind})"
+        if i > 0:
+            a, b = course.point(i - 1), course.point(i)
+            if math.dist(a, b) < MIN_LEG_LENGTH:
+                raise ScenarioError(f"{where}: lies on element {i} "
+                                    f"({math.dist(a, b):.2f} m apart); there is no leg between them")
+        if not element.is_line:
+            continue
+        a, b = (course.marks[m] for m in element.marks)
+        length = math.dist(a, b)
+        if length < MIN_LINE_LENGTH:
+            raise ScenarioError(f"{where}: its ends are {length:.2f} m apart "
+                                f"(at least {MIN_LINE_LENGTH:g} m)")
+    for i, element in enumerate(course.sequence):
+        if not element.is_line:
+            continue
+        a, b = (course.marks[m] for m in element.marks)
+        line = _unit(b[0] - a[0], b[1] - a[1])
+        into, out = course.leg_directions(i)
+        leg = out if element.kind == "start" else into
+        angle = math.degrees(math.asin(min(1.0, abs(line[0] * leg[1] - line[1] * leg[0]))))
+        if angle < MIN_CROSSING_ANGLE:
+            which = "next" if element.kind == "start" else "previous"
+            raise ScenarioError(
+                f"course element {i + 1} ({element.kind}): the leg to the {which} element "
+                f"crosses the line at {angle:.0f}° (at least {MIN_CROSSING_ANGLE:g}°), "
+                f"so the crossing direction is unclear; turn the line")
 
 
 def load_scenario(spec: str, directory: Path = SCENARIOS_DIR) -> Scenario:
@@ -242,6 +467,7 @@ def load_scenario(spec: str, directory: Path = SCENARIOS_DIR) -> Scenario:
             video_speedup=speedup,
             video_fps=fps,
             video_enabled=enabled,
+            course=_course(data["course"]) if "course" in data else None,
             path=path,
         )
     except ScenarioError as err:
@@ -289,6 +515,12 @@ def check_positions(scenario: Scenario, sail_map=None) -> tuple[list[str], list[
                             f"of land; the planner can only get close to it")
     for i, b in enumerate(scenario.buoys, 1):
         report(f"buoy {i}", b.east, b.north)
+    if scenario.course:
+        for name, (x, y) in scenario.course.marks.items():
+            report(f"course mark {name}", x, y)
+        for i, element in enumerate(scenario.course.sequence, 1):
+            for j, (x, y) in enumerate(element.via, 1):
+                report(f"course element {i} via {j}", x, y)
     return errors, warnings
 
 
@@ -351,7 +583,32 @@ def scenario_to_yaml(scenario: Scenario) -> str:
               f"  fps: {scenario.video_fps:g}"]
     if not scenario.video_enabled:
         lines.append("  enabled: false")
+    if scenario.course:
+        lines += _course_lines(scenario.course)
     return "\n".join(lines) + "\n"
+
+
+def _course_lines(course: Course) -> list[str]:
+    def pos(p):
+        return f"[{_fmt(p[0])}, {_fmt(p[1])}]"
+
+    lines = ["course:"]
+    if course.rounding_radius != DEFAULT_ROUNDING_RADIUS:
+        lines.append(f"  rounding_radius: {course.rounding_radius:g}")
+    lines.append("  marks:")
+    lines += [f"    {name}: {pos(p)}" for name, p in course.marks.items()]
+    lines.append("  sequence:")
+    for element in course.sequence:
+        names = element.marks[0] if element.kind == "round" else "[" + ", ".join(element.marks) + "]"
+        parts = [f"{element.kind}: {names}"]
+        if element.kind == "round":
+            parts.append(f"side: {element.side}")
+        if element.kind == "start":
+            parts.append(f"time: {course.start_time:g}")
+        if element.via:
+            parts.append("via: [" + ", ".join(pos(v) for v in element.via) + "]")
+        lines.append("    - {" + ", ".join(parts) + "}")
+    return lines
 
 
 def save_scenario(scenario: Scenario, path: Path) -> Path:

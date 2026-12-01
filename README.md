@@ -174,6 +174,13 @@ a course, use the editor (or copy a file in `scenarios/` and edit it); the run s
 (structure, and that everything is on water) before launching anything, and
 `pytest scripts/test_scenario.py` checks every scenario file.
 
+A scenario can also hold a race **course** (start line, marks with rounding
+sides, gates, finish line) with the same rules as the Unity game; see
+[`scenarios/README.md`](scenarios/README.md#course). The planned **simulator
+protocol**, one interface for MuJoCo and the Unity game, is specified in
+[`docs/sim_protocol.md`](docs/sim_protocol.md), with message models in
+`src/sim_protocol` (`pytest src/sim_protocol/test`).
+
 ### LLM pilot
 
 A first step towards vision-language-action models: a Claude model steers the boat

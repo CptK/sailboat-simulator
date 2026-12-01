@@ -11,9 +11,11 @@ the scales. This does that, and keeps the rest consistent:
 
   maps/catalog.yaml   scale; simplify (x ratio) and min_area (x ratio²), so the
                       map keeps exactly the same islands and coastline detail
-  scenarios/*.yaml    boat, buoys and waypoints of every scenario on the map;
-                      planner grid_spacing and max_leg_distance (x ratio), so
-                      planning stays as fast as before
+  scenarios/*.yaml    boat, buoys, waypoints, course marks and course via
+                      points of every scenario on the map; planner
+                      grid_spacing and max_leg_distance and the course's
+                      rounding_radius (x ratio), so planning stays as fast as
+                      before
 
 Files are edited line by line, so comments survive. Everything is checked
 against the rescaled map before any file is written. Sizes or distances written
@@ -130,11 +132,13 @@ def rescale_scenario_text(text: str, ratio: float) -> str:
         code = re.sub(rf"\b(east|north):(\s*)({NUMBER})",
                       lambda m: f"{m.group(1)}:{m.group(2)}{fmt(float(m.group(3)) * ratio)}",
                       code)
-        # [east, north] pairs: a waypoint item, or `boat: [x, y]`.
-        code = re.sub(rf"^(\s*(?:-|boat:)\s*\[\s*)({NUMBER})(\s*,\s*)({NUMBER})(\s*\])",
+        # [east, north] pairs, wherever they are: a waypoint, `boat: [x, y]`, a
+        # course mark, a via point. Only positions are pairs of numbers (an
+        # RGB colour has three).
+        code = re.sub(rf"(\[\s*)({NUMBER})(\s*,\s*)({NUMBER})(\s*\])",
                       lambda m: (f"{m.group(1)}{fmt(float(m.group(2)) * ratio)}{m.group(3)}"
                                  f"{fmt(float(m.group(4)) * ratio)}{m.group(5)}"), code)
-        code = re.sub(rf"^(\s+(?:grid_spacing|max_leg_distance):\s*)({NUMBER})",
+        code = re.sub(rf"^(\s+(?:grid_spacing|max_leg_distance|rounding_radius):\s*)({NUMBER})",
                       lambda m: f"{m.group(1)}{fmt(float(m.group(2)) * ratio)}", code)
         out.append(code + hash_ + comment)
     return "\n".join(out) + "\n"
@@ -147,7 +151,18 @@ def expected(scenario, ratio: float):
     return (pt(scenario.boat), [pt(w) for w in scenario.waypoints],
             [pt((b.east, b.north)) for b in scenario.buoys],
             round(scenario.grid_spacing * ratio, 1),
-            round(scenario.max_leg_distance * ratio, 1))
+            round(scenario.max_leg_distance * ratio, 1),
+            course_positions(scenario, pt))
+
+
+def course_positions(scenario, pt=lambda p: p):
+    """Course marks, via points and rounding radius, for comparing before and after."""
+    course = scenario.course
+    if course is None:
+        return None
+    radius = pt((course.rounding_radius, 0))[0]
+    return ({name: pt(p) for name, p in course.marks.items()},
+            [[pt(v) for v in e.via] for e in course.sequence], radius)
 
 
 def main():
@@ -199,7 +214,7 @@ def main():
             tmp.unlink(missing_ok=True)
         want = expected(sc, ratio)
         have = (got.boat, got.waypoints, [(b.east, b.north) for b in got.buoys],
-                got.grid_spacing, got.max_leg_distance)
+                got.grid_spacing, got.max_leg_distance, course_positions(got))
         if have != want:
             problems.append(f"{name}: the rewritten file does not load as expected "
                             f"(unusual formatting?) — rescale it by hand")
