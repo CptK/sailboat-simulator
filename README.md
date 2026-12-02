@@ -273,7 +273,7 @@ The script automatically cycles through multiple target headings to evaluate con
 - `DESIRED_HEADINGS`: List of target headings to test
 - `SECONDS_PER_HEADING`: Duration to hold each heading
 - `WIND_DIRECTION_DEG`, `WIND_SPEED_MS`: Wind conditions
-- `LQR_Q`, `LQR_R`: LQR controller tuning
+- `LQR_CONFIG`: LQR controller config (`src/controller/resource/lqr/`)
 - `PID_KP`, `PID_KI`, `PID_KD`: PID controller tuning
 
 ### Launch Individual Nodes

@@ -165,12 +165,20 @@ for that: leave out `-nographics`).
 python3 scripts/closed_loop.py unity_sprint --sim unity --plot run.png
 python3 scripts/closed_loop.py unity_sprint --sim unity --wind 0 14 --wave-height 1.5 --opponent
 python3 scripts/closed_loop.py unity_sprint --sim unity --video run.mp4 --camera chase
-python3 scripts/closed_loop.py unity_sprint --sim unity --set-controller lqr_heading_error_weight=6.0
+python3 scripts/closed_loop.py unity_sprint --sim unity --set-controller lqr_config=my_boat.yaml
 ```
 
 It prints the race result (finish time, marks touched, groundings) and the
 opponent's time with `--opponent`. Not for watching live: the world pauses
 whenever the planner computes.
+
+The LQR's yaw model for the Unity boat (`src/controller/resource/lqr/unity.yaml`)
+was measured with rudder step tests; after a change to the boat's physics,
+measure it again and copy the printed `plant:` values into that file:
+
+```bash
+python3 scripts/identify_yaw.py            # both physics profiles, ~1 min headless
+```
 
 ## Maps and scenarios
 

@@ -8,10 +8,11 @@
 # The Unity boat has a 6.5 m hull (MuJoCo's: 2.5 m) and turns at 10-15 deg/s
 # in a tack or jibe (MuJoCo's: ~60), so it needs more room: with the defaults it
 # circles 5 m waypoints it cannot turn tightly enough to hit, and grounds on
-# planned legs that run 3 m off the shore. Its yaw is also more strongly damped,
-# and with weather helm the LQR (no integral term) settles a few degrees off the
-# commanded heading: a tack or jibe that waits for 2 degrees never ends, and
-# the follower ignores every new route meanwhile.
+# planned legs that run 3 m off the shore. With weather helm the LQR (no
+# integral term) can settle a degree or two off the commanded heading: a tack
+# or jibe that waits for 2 degrees may never end, and the follower ignores
+# every new route meanwhile. Its yaw responds quite differently from MuJoCo's,
+# so the LQR has its own config (controller_node below).
 
 graph_route_planner_node:
   ros__parameters:
@@ -29,4 +30,4 @@ route_follower_node:
 
 controller_node:
   ros__parameters:
-    lqr_heading_error_weight: 4.0   # stiffer heading hold against the boat's yaw damping
+    lqr_config: "unity"             # src/controller/resource/lqr/unity.yaml

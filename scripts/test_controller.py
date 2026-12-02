@@ -14,7 +14,7 @@ Configuration is done by editing the constants at the top of this file:
 - DESIRED_HEADINGS: List of target headings to test
 - SECONDS_PER_HEADING: Duration to maintain each heading
 - WIND_DIRECTION_DEG, WIND_SPEED_MS: Wind conditions
-- LQR_Q, LQR_R: LQR controller tuning parameters
+- LQR_CONFIG: the LQR config (a name in src/controller/resource/lqr/, or a path)
 - PID_KP, PID_KI, PID_KD: PID controller tuning parameters
 """
 import mujoco
@@ -25,7 +25,7 @@ import argparse
 
 from simulation.sailboat_simulation import SailboatSimulation
 from controller.pid import PIDController
-from controller.lqr import get_lqr_controller
+from controller.lqr import LQRController, load_lqr_config
 from controller.sail_controller import SailController
 from controller.utils import ControllerInfo
 
@@ -37,9 +37,8 @@ WIND_SPEED_MS = 5.0  # Wind speed in m/s
 DESIRED_HEADINGS = [180, 120, 270, 100, 200]  # Sequence of desired headings to test
 SECONDS_PER_HEADING = 20  # Duration to hold each heading
 
-# LQR rudder controller parameters
-LQR_Q = np.diag([5.0, 0.5])  # State cost matrix
-LQR_R = np.array([1.0])      # Action cost matrix
+# LQR rudder controller config: the boat's model, weights and speed scaling
+LQR_CONFIG = "mujoco"
 
 # PID rudder controller parameters
 PID_KP=0.8
@@ -81,7 +80,7 @@ def main():
 
     # Initialize rudder controller
     if args.controller == "lqr":
-        controller = get_lqr_controller(sim, Q=LQR_Q, R=LQR_R)
+        controller = LQRController(load_lqr_config(LQR_CONFIG))
     elif args.controller == "pid":
         controller = PIDController(kp=PID_KP, ki=PID_KI, kd=PID_KD)
     else:

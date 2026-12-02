@@ -6,7 +6,7 @@ from rclpy.node import Node
 import numpy as np
 
 from boat_msgs.msg import BoatInfo, RudderAngle, SailAngle, Wind, Heading
-from controller.lqr import get_lqr_controller
+from controller.lqr import LQRController, load_lqr_config
 from controller.pid import PIDController
 from controller.utils import ControllerInfo
 from controller.sail_controller import SailController
@@ -50,18 +50,9 @@ class ControllerNode(Node):
 
         rudder_controller_type: str = self.get_parameter('rudder_controller_type').value
         if rudder_controller_type.upper() == 'LQR':
-            heading_error_weight: float = self.get_parameter('lqr_heading_error_weight').value
-            yaw_rate_weight: float = self.get_parameter('lqr_yaw_rate_weight').value
-            rudder_action_weight: float = self.get_parameter('lqr_rudder_action_weight').value
-            design_speed: float = self.get_parameter('lqr_design_speed').value
-            max_gain_boost: float = self.get_parameter('lqr_max_gain_boost').value
-            Q = np.diag([heading_error_weight, yaw_rate_weight])
-            R = np.array([[rudder_action_weight]])
-            self.rudder_controller = get_lqr_controller(
-                Q=Q, R=R, logger=self.get_logger(),
-                design_speed=design_speed, max_gain_boost=max_gain_boost,
-            )
-            self.get_logger().info(f"LQR Controller initialized with Q={Q}, R={R}")
+            lqr_config: str = self.get_parameter('lqr_config').value
+            self.rudder_controller = LQRController(load_lqr_config(lqr_config))
+            self.get_logger().info(f"LQR controller, config {lqr_config!r}: {self.rudder_controller.describe()}")
         elif rudder_controller_type.upper() == 'PID':
             KP: float = self.get_parameter('pid_kp').value
             KI: float = self.get_parameter('pid_ki').value

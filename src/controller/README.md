@@ -73,30 +73,39 @@ Computes rudder angle command using Linear Quadratic Regulator (LQR) optimal con
 - Optimal control minimizing quadratic cost function
 - Automatic feedforward for reference tracking
 - Handles angle wrapping for shortest-path turns
-- Dynamics extracted directly from MuJoCo simulation
+- One config file per boat type (`resource/lqr/`), chosen with the `lqr_config` parameter
 
-**Design:**
-The LQR controller is designed based on the linearized heading dynamics extracted from the sailboat simulation using finite differences. The system matrices A and B model the relationship between rudder input and heading/yaw rate response.
+**Configs:** each file in `resource/lqr/` is a complete controller setup for
+one boat: its yaw model, the LQR weights and the speed scaling.
 
-**Cost Function:**
+| Config | Boat | Selected by |
+|---|---|---|
+| `mujoco.yaml` | MuJoCo simulation, 2.5 m | default (`resource/parameters.yaml`) |
+| `unity.yaml` | Unity game, 6.5 m keelboat | `sim:=unity` (`src/sim_bridge/resource/unity_profile.yaml`) |
+
+`lqr_config` takes a name from that folder or a path to any YAML file. For a new
+boat type, copy `mujoco.yaml` (its comments explain every field), fill in the
+boat's values and point `lqr_config` at it. `scripts/identify_yaw.py` measures
+the yaw model of a boat in a protocol simulator.
+
+**Design:** the gains are solved against the yaw model
+
 ```
-J = ∫ (x'Qx + u'Ru) dt
+yaw_rate_dot = rudder_authority * speed^speed_exponent * rudder - yaw_damping * yaw_rate
 ```
-Where:
-- Q: State cost matrix (penalizes heading error and yaw rate)
-- R: Control cost matrix (penalizes rudder effort)
 
-**Default Cost Matrices:**
-- Q = diag([0.5, 0.5]) - Equal weight on heading and yaw rate
-- R = [1.0] - Moderate rudder effort penalty
+at the config's `design_speed`, minimising `J = ∫ (x'Qx + u'Ru) dt` with
+Q = diag(heading error, yaw rate weights) and R = the rudder weight. At run
+time the command is rescaled by `(design_speed / speed)^speed_exponent` so the
+loop gain stays the same across speeds. The MuJoCo boat's rudder moment goes
+as speed² (exponent 2); the Unity boat turns about its keel, at
+speed × rudder / 4.67 m (exponent 1).
 
 **Usage:**
 ```python
-from controller.lqr import get_lqr_controller
-from simulation.sailboat_simulation import SailboatSimulation
+from controller.lqr import LQRController, load_lqr_config
 
-sim = SailboatSimulation()
-controller = get_lqr_controller(sim, Q=custom_Q, R=custom_R)
+controller = LQRController(load_lqr_config("unity"))   # or a path to a YAML file
 rudder_deg = controller.compute_action(info)
 ```
 

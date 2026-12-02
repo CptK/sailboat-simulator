@@ -1,0 +1,28 @@
+# LQR rudder controller for the Unity game's boat (unity-sailboat, 6.5 m keelboat).
+#
+# Model and fields as in mujoco.yaml. Selected by src/sim_bridge/resource/unity_profile.yaml
+# (lqr_config: "unity").
+
+# Measured with scripts/identify_yaw.py (rudder step tests). The boat turns
+# about its keel: the yaw rate settles at speed * rudder / 4.67 m (the
+# keel-to-rudder distance), so authority grows with speed, not speed squared.
+# These are the realistic physics' values (it settles in ~0.31 s, with the
+# water's added mass and the hull's Munk moment); the arcade boat settles in
+# ~0.12 s and these gains sail it just as well (measured).
+plant:
+  yaw_damping: 3.2             # 1/s, = 1 / 0.31 s
+  rudder_authority: 0.69       # = yaw_damping / 4.67 m, per m/s
+  speed_exponent: 1.0
+
+# A heading gain of 2 (rudder rad per heading-error rad) at the design speed.
+# In Unity, beam to broad reach in 5-8 m/s wind with 0.6 m waves, it holds
+# within ~0.7-0.9 deg on average and settles a 90 deg turn in ~3.5-6 s with no
+# more than ~2 deg overshoot. Rudder weights 0.15 to 0.5, or a yaw-rate weight
+# up to 0.3, sail much the same.
+weights:
+  heading_error: 1.0
+  yaw_rate: 0.05
+  rudder: 0.25
+
+design_speed: 3.0              # the middle of both physics profiles' speeds
+max_gain_boost: 1.5

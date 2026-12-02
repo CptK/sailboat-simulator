@@ -2,7 +2,7 @@
 """Extract dynamics matrices from simulation for LQR controller.
                                                                                                                                 
 Run this script whenever the simulation model changes to get updated matrices.
-Copy the printed output to controller/lqr.py in the get_lqr_controller() function.
+Note: these are not the LQR's yaw model (see src/controller/resource/lqr/mujoco.yaml for why).
 """                                                                                                                           
 from simulation.sailboat_simulation import SailboatSimulation                                                                 
 

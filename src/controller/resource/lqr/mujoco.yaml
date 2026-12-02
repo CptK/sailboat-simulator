@@ -1,0 +1,44 @@
+# LQR rudder controller for the MuJoCo boat (src/simulation, 2.5 m hull).
+#
+# One file per boat type; the controller node picks one with its lqr_config
+# parameter (a name here, or a path). Copy this file to add a boat.
+
+# The boat's yaw model the gains are solved against:
+#   yaw_rate_dot = rudder_authority * speed^speed_exponent * rudder - yaw_damping * yaw_rate
+# (rudder in rad, yaw rate in rad/s, speed in m/s).
+#
+# Here from the simulation's physics constants:
+#   yaw inertia   I = 110.45 kg m^2      mj_fullM() at the boat_yaw dof of sailboat.xml
+#   rudder moment 110 N m per (m/s)^2    compute_rudder_forces(): 0.5 * 1000 * v|v| * 0.2 m^2 * cl 1.0 * arm 1.1 m
+#   yaw damping   152 N m per rad/s      compute_water_drag()'s yaw_damping 150 + the boat_yaw joint's damping 2
+# Not from sim.get_heading_dynamics(): it linearises the MuJoCo model with a
+# finite difference that holds the Python-applied hydrodynamic forces
+# constant, so it measures the 3 kg rudder blade's reaction torque rather than
+# steering (a plant ~25x too weak and ~50x too lightly damped).
+plant:
+  yaw_damping: 1.3762          # 1/s, = 152 / 110.45
+  rudder_authority: 0.9959     # = 110 / 110.45, per (m/s)^2
+  speed_exponent: 2.0          # the rudder's moment goes as speed squared
+
+# LQR costs over [heading error, yaw rate] and the rudder angle, all in radians.
+# The rudder weight sets the character of the loop; the useful range is narrow:
+#   rudder = 1    poles -1.4, -2.8     snappy, ~48 deg overshoot on a tack
+#   rudder = 4    poles -1.4 +/-0.16j  no overshoot, tacks in ~3 s   <-- chosen
+#   rudder = 15   poles -0.8, -1.4     no overshoot, tacks in ~4.2 s
+#   rudder = 40   poles -0.5, -1.4     sluggish, ~6 s to come about
+weights:
+  heading_error: 1.0
+  yaw_rate: 0.5
+  rudder: 4.0
+
+# Speed (m/s) the gains are solved at. At run time the command is rescaled by
+# (design_speed / speed)^speed_exponent, so the loop behaves the same at 1 m/s
+# as at 4.
+design_speed: 2.0
+
+# Ceiling on that rescaling, for when the boat is barely moving: the gains stop
+# growing below about 1.6 m/s. Do not raise it much: the rudder only slews at
+# 30 deg/s, which the model does not include, so a big boost turns the command
+# into +/-45 deg bang-bang the rudder cannot follow. With ~0.1 s of ROS loop
+# latency that locked the boat into a +/-70 deg weave on downwind legs.
+max_gain_boost: 1.5
