@@ -14,7 +14,12 @@ console script whose module defines a `Node` subclass becomes a page with
   pydantic `Config` model in the module.
 
 An overview page draws the nodes and the topics between them, and a messages
-page lists boat_msgs/msg/*.msg with their comments. So a docstring, a topic or
+page lists boat_msgs/msg/*.msg with their comments.
+
+Then the API reference: a page per module of every Python package in src/
+(`::: package.module`), which mkdocstrings renders with its classes,
+functions, signatures, docstrings and source, read with griffe (also without
+importing). Packages that are not ROS (NON_ROS) go under Reference instead. So a docstring, a topic or
 a parameter comment changed in the code is on the site at the next build.
 """
 
@@ -32,6 +37,10 @@ from pathlib import Path
 SECTION = "ros"
 
 CREATE = {"create_publisher": "pub", "create_subscription": "sub"}
+
+#: Python packages in src/ that are not part of the ROS system: their API
+#: reference goes under Reference
+NON_ROS = {"sim_protocol"}
 
 
 # ---------------------------------------------------------------- reading
@@ -68,6 +77,12 @@ class RosNode:
     params_file: str = ""
     readme: str = ""
     launch: list[str] = field(default_factory=list)
+
+    @property
+    def module(self) -> str:
+        """Its dotted module name (controller.node)."""
+        parts = Path(self.module_path).with_suffix("").parts
+        return ".".join(parts[2:])                   # drop src/<package dir>/
 
     @property
     def slug(self) -> str:
@@ -459,7 +474,8 @@ def node_page(node: RosNode, others: list[RosNode], known_msgs: set[str], blob: 
             md.append(f"| `{p.name}` | {default} | {doc} |")
         md.append("")
 
-    more = []
+    more = [f"The implementation: [`{node.module}`]({api_uri(node.package, node.module, rel=True)}), "
+            "with every method and its source."]
     if node.launch:
         more.append("Launched by " + ", ".join(f"[`{f}`]({blob}{f})" for f in node.launch) + ".")
     if node.readme:
@@ -539,8 +555,63 @@ def messages_page(msgs: list[Message], blob: str) -> str:
     return "\n".join(md)
 
 
-def pages(root: Path, repo_url: str) -> tuple[dict[str, str], list]:
-    """The generated pages (site path -> Markdown) and their nav entries."""
+# ---------------------------------------------------------------- API reference
+
+
+def python_packages(root: Path) -> dict[str, list[str]]:
+    """Package -> its modules (dotted, without __init__), for each Python package in src/."""
+    out = {}
+    for pkg_dir in sorted(root.glob("src/*/*/__init__.py")):
+        pkg = pkg_dir.parent
+        if pkg.name != pkg.parent.name:        # src/<name>/<name>/: the package itself
+            continue
+        modules = []
+        for f in sorted(pkg.rglob("*.py")):
+            rel = f.relative_to(pkg.parent).with_suffix("")
+            if "__pycache__" in rel.parts or rel.name == "__init__" or rel.name.startswith("_"):
+                continue
+            modules.append(".".join(rel.parts))
+        out[pkg.name] = modules
+    return out
+
+
+def api_uri(package: str, module: str, rel: bool = False) -> str:
+    """Site path of a module's API page; rel: relative to a page in SECTION/."""
+    path = f"api/{package}/{module.removeprefix(package + '.').replace('.', '/')}.md"
+    return path if rel else f"{SECTION}/{path}"
+
+
+def api_page(module: str, root: Path) -> str:
+    source = root / "src" / module.split(".")[0] / (module.replace(".", "/") + ".py")
+    tree = ast.parse(source.read_text())
+    has_doc = ast.get_docstring(tree) is not None
+    return "\n".join([
+        f"# `{module}`", "",
+        f"::: {module}",
+        "    options:",
+        f"      show_root_heading: false",
+        f"      show_root_toc_entry: false",
+        # the module docstring is the page's introduction; without one, start with the members
+        f"      show_docstring_description: {str(has_doc).lower()}",
+        "",
+    ])
+
+
+def api_pages(root: Path) -> tuple[dict[str, str], dict[str, list]]:
+    """Module pages, and per package its nav entries."""
+    out, nav = {}, {}
+    for pkg, modules in python_packages(root).items():
+        nav[pkg] = []
+        for m in modules:
+            uri = api_uri(pkg, m)
+            out[uri] = api_page(m, root)
+            nav[pkg].append({m: uri})
+    return out, nav
+
+
+def pages(root: Path, repo_url: str) -> tuple[dict[str, str], list, list]:
+    """The generated pages (site path -> Markdown), the ROS system nav, and the nav
+    of the API reference of the packages that are not ROS (NON_ROS)."""
     blob = repo_url.rstrip("/") + "/blob/main/"
     nodes = discover(root)
     msgs = messages(root)
@@ -549,16 +620,20 @@ def pages(root: Path, repo_url: str) -> tuple[dict[str, str], list]:
     for n in nodes:
         out[f"{SECTION}/{n.slug}.md"] = node_page(n, nodes, known, blob)
     out[f"{SECTION}/messages.md"] = messages_page(msgs, blob)
+    api, api_nav = api_pages(root)
+    out.update(api)
     nav = [{"Overview": f"{SECTION}/index.md"},
            {"Nodes": [{n.executable: f"{SECTION}/{n.slug}.md"} for n in nodes]},
-           {"Messages": f"{SECTION}/messages.md"}]
-    return out, nav
+           {"Messages": f"{SECTION}/messages.md"},
+           {"API reference": [{pkg: entries} for pkg, entries in api_nav.items() if pkg not in NON_ROS]}]
+    other = [{f"{pkg} API": entries} for pkg, entries in api_nav.items() if pkg in NON_ROS]
+    return out, nav, other
 
 
 if __name__ == "__main__":       # preview: python .github/docs/ros_system.py [page]
     import sys
     root = Path(__file__).resolve().parents[2]
-    generated, _ = pages(root, "https://github.com/CptK/sailboat-simulator")
+    generated, _, _ = pages(root, "https://github.com/CptK/sailboat-simulator")
     if len(sys.argv) > 1:
         print(generated[sys.argv[1]])
     else:

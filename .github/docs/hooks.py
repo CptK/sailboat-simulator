@@ -3,7 +3,8 @@
 - Adds READMEs that live next to their code as pages, so they are written once:
   src/sim_protocol/README.md and scenarios/README.md.
 - Generates the "ROS system" section from the code (ros_system.py): a page
-  per node, an overview and the messages, added to the nav after Reference.
+  per node, an overview, the messages and the API reference of every package
+  (mkdocstrings), added to the nav after Reference.
 - Rewrites relative links that leave docs/ (to code, scenario files, other
   READMEs): to the page when the target is on the site, otherwise to the file
   on GitHub.
@@ -40,13 +41,14 @@ GENERATED: dict[str, str] = {}
 
 
 def on_config(config):
-    pages, nav = ros_system.pages(_root(config), config.repo_url)
+    pages, nav, other_api = ros_system.pages(_root(config), config.repo_url)
     GENERATED.clear()
     GENERATED.update(pages)
-    entry = {"ROS system": nav}
     titles = [next(iter(item)) if isinstance(item, dict) else None for item in config.nav]
+    if "Reference" in titles:
+        config.nav[titles.index("Reference")]["Reference"].extend(other_api)   # sim_protocol API
     at = titles.index("Reference") + 1 if "Reference" in titles else len(config.nav)
-    config.nav.insert(at, entry)
+    config.nav.insert(at, {"ROS system": nav})
     return config
 
 
