@@ -7,3 +7,9 @@
 
 # Not needed in the image
 .git
+venv/
+.venv/
+runs/
+build/
+install/
+log/
