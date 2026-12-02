@@ -2,7 +2,8 @@
 
 One YAML file per scenario: a map from `maps/catalog.yaml` plus the boat's
 start, the wind, buoys and the via points of the course, and optionally a race
-course with racing rules (see [Course](#course)).
+course with racing rules (see [Course](#course)) and what a policy sailing it
+may know (see [Sensors and chart](#sensors-and-chart)).
 
 The easy way to make or change one is the editor — click to place the boat,
 waypoints and buoys, drag to move, see the planned route live, save:
@@ -47,6 +48,9 @@ video:                                          # optional
 course:                                         # optional: a race, see below
   marks: {...}
   sequence: [...]
+sensors: navigator                              # optional: what the policy measures, see below
+chart: {land: true, marks: true}                # optional: what it knows beforehand
+instruction: Round the yellow buoy to port.     # optional: the task in words
 ```
 
 Positions are the map's local (east, north) metres, as `render_maps.py` draws
@@ -143,6 +147,116 @@ seen crossing the line) is visual only: the rules treat both ends alike, and the
 order the ends are written in changes nothing. Buoys become floating marks
 that boats can hit and the built-in bot steers round; they are not course
 marks.
+
+## Sensors and chart
+
+The simulator always tells its client everything: every boat's state, the
+course, the land. A scenario can limit what the **policy** is given (the bot,
+the trained network, the ROS nodes above the sensors), on two independent
+axes:
+
+- **sensors**: measured live, every step;
+- **chart**: known before the start;
+- plus an optional **instruction**, the task in words.
+
+The program that holds the connection (the harness: `SailEnv`,
+`sim_bridge_node`, a hackathon runner) keeps the full state. It judges the
+race, computes rewards and checks tasks from it, and hands the policy only
+what the scenario allows. One definition serves every way in:
+[`sim_protocol/sensors.py`](../src/sim_protocol/sim_protocol/sensors.py)
+(`SENSORS`, `CHART`, `PRESETS`). A simulator ignores these keys, and the
+Python client does not send them.
+
+```yaml
+sensors: [gps, compass, wind, speed, depth, camera.onboard]   # a list of sensors ...
+sensors: navigator                                            # ... or a preset
+chart:                                                        # what is on the chart
+  land: true
+  marks: true
+  buoys: false
+  hazards: false
+instruction: "Round the yellow buoy to port and come back to the start"
+```
+
+**Presets.** A preset name sets the sensors and the chart. Nothing given
+means `full`, which is how every scenario behaved before.
+
+| Preset | Sensors | Chart |
+|---|---|---|
+| `full` | every sensor below except cameras, including other boats | everything |
+| `navigator` | gps, compass, wind, speed, depth, contact, rig, race | land, marks, buoys |
+| `sailor` | gps, compass, wind, speed, contact, rig, camera.onboard | land |
+| `vla` | camera.onboard | nothing |
+
+**Sensors** and the observation fields each one unlocks (the protocol's
+names; `time` is always given):
+
+| Sensor | Own boat's fields | Also | Events |
+|---|---|---|---|
+| `gps` | `east`, `north`, `velocity` | | |
+| `compass` | `heading`, `yaw_rate`, `heel` | | |
+| `speed` | `speed` | | |
+| `wind` | `apparent_wind`, `wind` (true wind at the boat) | `wind` (the mean wind) | |
+| `depth` | `depth` | | |
+| `contact` | `aground`, `collision`, `capsized` | | `aground`, `afloat`, `collision`, `capsized`, `righted` |
+| `rig` | `rudder`, `sail`, `boom` | | |
+| `race` | `race` | `race_clock` | `gun`, `started`, `ocs`, `ocs_cleared`, `rounded`, `gate`, `finished`, `mark_touched` |
+| `boats` | | every other boat's whole state | the other boats' events |
+| `camera.onboard` | | the onboard camera image | |
+
+`camera` alone means `camera.onboard`; `camera.chase` and `camera.chart`
+exist too, but no real boat has them. Cameras need a simulator that renders
+(Unity with graphics) and cost a render per image, so `full` has none: list
+one to add it.
+
+Why these choices:
+
+- **wind** gives the apparent wind, which a masthead unit measures, and the
+  true wind at the boat, which the boat's instruments compute from it with
+  the boat's speed and heading. The mean wind (`observation.wind`) counts as
+  the forecast.
+- **contact** is what the crew feels, not an instrument: a grounding, a
+  collision, a capsize. ROS publishes it as `/sense/collision`.
+- **rig** is the boat's own rudder angle and sail setting, which the crew
+  sees or commanded.
+- **race** is live: the race committee's signals (the countdown, the gun,
+  over early) and the boat's own count of the elements it has passed. It is
+  a sensor, not chart knowledge, because it changes every step. It needs
+  `chart.marks`: `race.next` counts the course's elements.
+- **boats**, the other boats' true state, is simulator truth. A later `ais`
+  sensor will give what a real boat receives.
+
+**Chart** items and the `loaded` fields each one unlocks. The policy's own
+entry of `loaded.boats` (its limits) is always given.
+
+| Item | `loaded` fields | |
+|---|---|---|
+| `land` | `map`, `land` | the map's name (this repository has its land in `maps/`) and the land grid |
+| `marks` | `course`, `start_time` | the course: marks, sequence, via points, the time of the gun |
+| `buoys` | `buoys` | buoys that are not course marks |
+| `hazards` | `hazards` | static hazards: Unity's rock spires and barrels |
+
+The rules:
+
+- `sensors` is a preset name or a list. A list entry is a sensor name, or
+  `{name: {}}`, the place for per-sensor options later (e.g. `gps: {noise: 3}`;
+  none exist yet, so any option is an error). A preset name does not go in a
+  list.
+- `chart`, when given, is complete: items it does not name (or names
+  `false`) are not on the chart. It may also be a list of items. When it is
+  not given: the preset's chart, or every item when `sensors` is a list.
+- `instruction` is a non-empty string; its whitespace is collapsed to single
+  spaces. Nothing checks yet whether the boat did what it says: a later task
+  generator adds success checks. Until then, a course in the scenario is
+  still judged as usual.
+- `race` without `chart.marks` is an error.
+
+[`unity_sprint_full.yaml`](unity_sprint_full.yaml),
+[`unity_sprint_navigator.yaml`](unity_sprint_navigator.yaml),
+[`unity_sprint_sailor.yaml`](unity_sprint_sailor.yaml) and
+[`unity_sprint_vla.yaml`](unity_sprint_vla.yaml) are Island Sprint with each
+preset; the last one has an instruction. How a bot, `SailEnv` and the ROS
+stack use them: [Build your own bot](../docs/bot.md#sensor-profiles).
 
 ## Depth (proposal, not implemented)
 

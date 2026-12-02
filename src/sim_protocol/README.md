@@ -7,7 +7,8 @@ don't need ROS for it. It contains:
   sends rudder and sail commands;
 - a **starter bot** (`examples/starter_bot.py`) that sails a whole course;
 - a **Gymnasium environment** (`SailEnv`) for training;
-- the protocol's **message models** (pydantic), the **scenario format** and its checks.
+- the protocol's **message models** (pydantic), the **scenario format** and its checks;
+- **sensor profiles** (`sim_protocol.sensors`): what a policy may know of the race.
 
 Unity's sailing game (`unity-sailboat`) serves the protocol today. MuJoCo (this repository) does
 not yet.
@@ -65,7 +66,7 @@ protocol's range raises `ValueError` before anything is sent.
 | Call | Does |
 |---|---|
 | `SimClient(url, mode="lockstep")` | connect and `hello`; checks the protocol version. `mode="realtime"` with `realtime_factor`, `observe_hz` |
-| `load(scenario, boats=, seed=, options=, name=)` | load a scenario, see below. Returns `Loaded`; sets `sim.loaded` and `sim.course` |
+| `load(scenario, boats=, seed=, options=, name=)` | load a scenario, see below. Returns `Loaded`; sets `sim.loaded`, `sim.course` and `sim.sensor_profile` |
 | `reset(seed=None)` | every boat to its start, race cleared, time 0. Returns the `Observation` |
 | `step(seconds, actions)` | lockstep: apply the actions, advance time. Returns the `Observation` |
 | `act(actions)` | set the actions; they hold until the next ones (useful in real time) |
@@ -106,6 +107,9 @@ that everything is on water, but only when the map is in this repository's `maps
 and shapely is installed. Unity's `sprint` and `archipelago` are in the catalog too, exported
 from the game (`scripts/export_unity_maps.py`); maps only a simulator knows are checked by that
 simulator. A scenario that fails raises `SimError("invalid_scenario")` and is not sent.
+A scenario's `sensors`, `chart` and `instruction` are not sent either: the client keeps them as
+`sim.sensor_profile` (see [Sensor profiles](#sensor-profiles)); the simulator always answers in
+full.
 
 ### Course geometry
 
@@ -140,6 +144,13 @@ from sim_protocol.land import is_land, land_polygons, water_polygon
 is_land(sim.loaded.land, east, north)    # True, False, or None outside the grid
 water_polygon(sim.loaded.land)           # shapely, for planning (pip install 'sim-protocol[maps]')
 ```
+
+### Hazards
+
+`sim.loaded.hazards` lists the static hazards (Unity: rock spires `"rock"` and barrels
+`"barrel"`) as `Hazard(kind, east, north, radius)`, the radius how far each reaches at the
+waterline. It is empty with `options={"hazards": False}`, and None from a simulator that does not
+send it. Things that move (whales, motorboats, whirlpools) are not in it.
 
 ### Real time
 
@@ -225,6 +236,39 @@ It needs scipy (`[pilot]`) and this repository's `src/controller`, which it impo
 `src/sim_protocol` (or as an installed `controller` package). It holds whatever heading it is
 given: steering clear of the wind's no-go zone and of land is the bot's job.
 
+## Sensor profiles
+
+`sim_protocol.sensors` says what a policy may know: its **sensors** (read every step), its
+**chart** (known beforehand) and an **instruction**. The scenario format is in
+[Scenarios and courses](../../scenarios/README.md#sensors-and-chart); the tables `SENSORS`,
+`CHART` and `PRESETS` in the module are the one definition every way in (Python, Gymnasium, ROS)
+follows.
+
+```python
+from sim_protocol.sensors import SensorProfile, chart, view
+
+profile = SensorProfile.from_spec("navigator")             # a preset, a list of sensors, or scenario data
+profile = SensorProfile.build(["gps", "compass", "camera"], {"land": True}, "Head for the gap.")
+sim.load("unity_sprint_vla", boats=["me"]); profile = sim.sensor_profile   # the scenario's own
+
+known = chart(sim.loaded, profile, "me")                   # dict: `loaded` cut down to the chart
+seen = view(obs, profile, "me", images={"onboard": img})   # dict: the observation cut down to the sensors
+```
+
+| | |
+|---|---|
+| `SensorProfile.from_preset(name, instruction)` | `full`, `navigator`, `sailor`, `vla` |
+| `SensorProfile.build(sensors, chart, instruction)` | the scenario keys' values (None: not given); raises `SensorsError` |
+| `SensorProfile.from_spec(spec, instruction)` | None (full), a preset, a list, `"gps,compass"`, a SensorProfile, or scenario data |
+| `profile.has("gps")`, `profile.has("chart.land")` | whether a sensor or chart item is in it |
+| `profile.cameras`, `profile.boat_fields`, `profile.is_full` | the cameras, the own-boat fields it allows, whether it is everything |
+| `view(observation, profile, boat, images=)` | `{"time", "race_clock"?, "wind"?, "boats": {boat: {...}, others?}, "events", "images"?, "instruction"?}` |
+| `chart(loaded, profile, boat)` | `{"boats": [own], "map"?, "land"?, "course"?, "start_time"?, "buoys"?, "hazards"?, "instruction"?}` |
+
+Both return plain dicts in the protocol's shape, with the fields the profile does not allow left
+out. Under `full`, `view` is the whole observation and `chart` the whole `loaded`. The harness
+(whatever holds the connection) keeps the full state for judging and rewards.
+
 ## Gymnasium
 
 ```python
@@ -252,6 +296,9 @@ from. `SailEnv(...)` takes:
 | `reward_fn` | `ProgressReward()` | any `f(prev_obs, obs, boat, course, seconds) -> float` |
 | `render_mode` | None | `"rgb_array"`: a chase-camera image (needs cameras) |
 | `client` | None | use an open `SimClient` instead of connecting |
+| `sensors` | the scenario's | a preset, a list of sensors or a `SensorProfile`: what the policy observes, see below |
+| `instruction` | the scenario's | the task in words; adds `"instruction"` to the observation |
+| `action_mode` | `"direct"` | or `"heading"`: the action is a compass heading the [autopilot](#steer-by-heading-autopilot) steers |
 
 The environment runs in lockstep, which makes it deterministic. On the same simulator build and
 machine, the same seed and actions give the same observations bit for bit (the integration
@@ -263,6 +310,9 @@ tests check this on Unity, with hazards and a builtin opponent).
   - sail −1..1 maps to the boom range (Unity: 5°..85°), where −1 is sheeted in and +1 is fully
     out.
 - `degrees`: the protocol's units, bounded by the boat's limits.
+- `action_mode="heading"`: one value, the compass heading to sail; normalized −1..1 maps to
+  −180°..180° (0 = north, 0.5 = east), degrees are 0..360. The autopilot sets rudder and sail
+  every 0.04 s (needs scipy and `src/controller`).
 
 Out-of-bounds actions are clipped. `env.action_to_command(a)` and
 `env.command_to_action(rudder, sail)` convert between the two units.
@@ -294,6 +344,20 @@ bounds.
 With `camera="onboard"` the observation is a Dict: `{"state": the vector, "image": uint8
 (height, width, 3)}`. This needs a simulator with cameras. `env.last_observation` holds the full
 protocol observation: every boat and the events.
+
+**Sensor profiles.** Under a profile other than `full` (from the scenario, or `sensors=`), the
+observation holds only what the profile allows:
+
+- the vector keeps the values whose sensors and chart items the profile has, in table order
+  (`env.obs_fields` lists them; `OBS_NEEDS` says what each needs, e.g. the next element's distance
+  and bearing need gps, compass, race and the marks);
+- `"image"` is the profile's camera (`camera=` must be that camera or left out);
+- `"instruction"` is a `gymnasium.spaces.Text`.
+
+The vector alone when there is no image and no instruction, else a Dict of the parts there are.
+`vla` gives `{"image", "instruction"}`. `info` then holds only `time` and the events the profile
+shows. Rewards and termination still come from the full state, which `env.unwrapped.full_observation`
+holds for the harness (logs, success checks); never feed it to the policy.
 
 **Reward** (`ProgressReward`, per step; change its weights or pass your own `reward_fn`):
 
@@ -334,6 +398,7 @@ src/sim_protocol/
     course.py               RaceCourse, course_waypoints and bearing helpers
     land.py                 loaded.land as lookups, polygons and GeoJSON map files
     scenario.py             the scenario format and its checks (scripts/scenario.py re-exports it)
+    sensors.py              sensor profiles: SENSORS, CHART, PRESETS, SensorProfile, view, chart
     env.py                  SailEnv, ProgressReward, OBS_FIELDS (needs gymnasium)
     pilot.py                Autopilot, HeadingController: steer by heading with src/controller
   examples/                 starter_bot.py, random_agent.py

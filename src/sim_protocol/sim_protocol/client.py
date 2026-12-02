@@ -35,6 +35,7 @@ from websockets.sync.client import connect as ws_connect
 
 from sim_protocol import scenario as scenario_format
 from sim_protocol.course import RaceCourse
+from sim_protocol.sensors import FULL, POLICY_KEYS, SensorProfile
 from sim_protocol.messages import (
     PROTOCOL_VERSION, Act, Action, BoatSpec, Error, Event, EventMessage, Hello, Image, Load,
     Loaded, Observation, Observe, Ok, Render, Reset, SimHello, Step, parse_sim, version_compatible)
@@ -150,8 +151,14 @@ def check_scenario(data: dict, name: str = "inline", path: Path | None = None,
     return parsed
 
 
-def _scenario_request(scenario, name: str | None, check_map: bool | None) -> tuple[str | dict, str | None]:
-    """What `load` sends: a built-in name as is, a file or dict checked and inline."""
+def _without_policy(data: dict) -> dict:
+    """Scenario data without sensors, chart and instruction: they are for the harness, not the simulator."""
+    return {k: v for k, v in data.items() if k not in POLICY_KEYS}
+
+
+def _scenario_request(scenario, name: str | None,
+                      check_map: bool | None) -> tuple[str | dict, str | None, SensorProfile]:
+    """What `load` sends: a built-in name as is, a file or dict checked and inline; and the sensor profile."""
     if isinstance(scenario, scenario_format.Scenario):
         if scenario.path is None:
             raise TypeError("a Scenario object without a file: pass its data as a dict instead")
@@ -163,7 +170,7 @@ def _scenario_request(scenario, name: str | None, check_map: bool | None) -> tup
         if not is_file:
             local = Path(scenario_format.SCENARIOS_DIR) / f"{text}.yaml"
             if not local.is_file():
-                return text, None                 # a name the simulator knows (built in)
+                return text, None, FULL           # a name the simulator knows (built in)
             path = local                          # a scenario of this repository: sent inline
         if not path.is_file():
             raise FileNotFoundError(f"no scenario file {path}")
@@ -171,12 +178,12 @@ def _scenario_request(scenario, name: str | None, check_map: bool | None) -> tup
             data = scenario_format.read_scenario_data(path)
         except scenario_format.ScenarioError as err:
             raise SimError("invalid_scenario", str(err)) from None
-        check_scenario(data, path.stem, path, check_map)
-        return _clean(data), name or path.stem
+        parsed = check_scenario(data, path.stem, path, check_map)
+        return _without_policy(_clean(data)), name or path.stem, parsed.sensor_profile
     if isinstance(scenario, Mapping):
         data = dict(scenario)
-        check_scenario(data, name or "inline", None, check_map)
-        return _clean(data), name
+        parsed = check_scenario(data, name or "inline", None, check_map)
+        return _without_policy(_clean(data)), name, parsed.sensor_profile
     raise TypeError(f"scenario: a name, a YAML path or a dict, got {type(scenario).__name__}")
 
 
@@ -237,6 +244,9 @@ class SimClient:
         self.hello: SimHello | None = None          # the simulator's hello
         self.loaded: Loaded | None = None           # the last `loaded`
         self.course: RaceCourse | None = None       # loaded.course and buoys, with geometry helpers
+        #: What the loaded scenario lets a policy know (its sensors, chart, instruction); full for a
+        #: simulator's own scenario. The client itself always receives everything.
+        self.sensor_profile: SensorProfile = FULL
         self._ws = None
         self._reader: threading.Thread | None = None
         self._replies: queue.Queue = queue.Queue()
@@ -312,7 +322,9 @@ class SimClient:
             scenario: A name the simulator knows ("sprint"), or a scenario YAML
                 file (a path ending in .yaml, or an existing file), or the
                 scenario as a dict. Files and dicts are checked as the
-                navigation stack checks them (``check_scenario``) and sent inline.
+                navigation stack checks them (``check_scenario``) and sent inline,
+                without ``sensors``, ``chart`` and ``instruction``: those are
+                kept in ``sensor_profile`` for the harness (sim_protocol.sensors).
             boats: Boat ids, or dicts / BoatSpec with ``id``, ``start``,
                 ``controller`` ("external", "builtin", "human"). Default: one
                 boat "boat".
@@ -321,11 +333,12 @@ class SimClient:
             name: The name of an inline scenario (default: the file's name).
             check_map: See ``check_scenario``.
         """
-        sent, inline_name = _scenario_request(scenario, name, check_map)
+        sent, inline_name, profile = _scenario_request(scenario, name, check_map)
         loaded = self._request(Load(id=0, scenario=sent, name=inline_name if isinstance(sent, dict) else None,
                                     seed=seed, boats=_boat_specs(boats), options=dict(options or {})), Loaded)
         self.loaded = loaded
         self.course = RaceCourse.from_loaded(loaded)
+        self.sensor_profile = profile
         return loaded
 
     def reset(self, seed: int | None = None) -> Observation:

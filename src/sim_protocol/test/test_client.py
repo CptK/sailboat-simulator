@@ -230,9 +230,10 @@ def test_invalid_scenario_is_not_sent(fake):
 
 def test_scenario_names(tmp_path, monkeypatch):
     # a bare name: a built-in scenario of the simulator, unless this repository has a file of that name
-    assert _scenario_request("sprint", None, None) == ("sprint", None)
-    data, name = _scenario_request("landgraben_race", None, None)
+    assert _scenario_request("sprint", None, None)[:2] == ("sprint", None)
+    data, name, profile = _scenario_request("landgraben_race", None, None)
     assert isinstance(data, dict) and data["map"] == "landgraben" and name == "landgraben_race"
+    assert profile.is_full
     with pytest.raises(FileNotFoundError):
         _scenario_request("nowhere/x.yaml", None, None)
 

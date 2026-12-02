@@ -21,8 +21,12 @@ Launch arguments:
                   it needs scenario, and map must be the scenario's map.
     scenario      sim unity: the scenario file the simulator loads; the bridge
                   sends its wind and waypoints (at the start gun, if it has a
-                  course). unity_url, unity_step, seed, wave_height, hazards and
-                  opponent are passed to sim_bridge.launch.py.
+                  course). unity_url, unity_step, seed, wave_height, hazards,
+                  opponent, sensors and camera_rate are passed to
+                  sim_bridge.launch.py. The scenario's sensor profile (or
+                  sensors:=navigator, ...) decides which /sense, /chart and
+                  /mission topics a policy may use; the bridge also publishes
+                  /sense/boat_info and /sense/wind for controller_node.
     map           A map name from maps/catalog.yaml (e.g. landgraben, kornaten),
                   a KML file in maps/, or a path. Default openwater.
     grid_spacing  The planner's tacking-grid spacing in metres. Default 10.0,
@@ -120,7 +124,8 @@ def generate_launch_description():
         'sim', default_value='mujoco', description='mujoco, or unity (any protocol simulator)')
     bridge_args = {
         'scenario': '', 'unity_url': 'ws://127.0.0.1:8765', 'unity_step': '0.04', 'seed': '0',
-        'wave_height': '-1.0', 'hazards': 'false', 'opponent': 'false',
+        'wave_height': '-1.0', 'hazards': 'false', 'opponent': 'false', 'sensors': '',
+        'camera_rate': '2.0',
     }
     bridge_arg_decls = [DeclareLaunchArgument(name, default_value=default)
                         for name, default in bridge_args.items()]
@@ -149,6 +154,8 @@ def generate_launch_description():
             'wave_height': LaunchConfiguration('wave_height'),
             'hazards': LaunchConfiguration('hazards'),
             'opponent': LaunchConfiguration('opponent'),
+            'sensors': LaunchConfiguration('sensors'),
+            'camera_rate': LaunchConfiguration('camera_rate'),
         }.items(),
         condition=IfCondition(is_unity),
     )

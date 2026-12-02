@@ -93,6 +93,7 @@ it and improve it.
 | `start_time` | seconds after reset when the start gun fires |
 | `boats[i].limits` | what the boat can do: `rudder_max` (Unity: 35°), `boom_range` (5°–85°), `rudder_rate` (70°/s), `sheet_rate` (60°/s) |
 | `buoys` | obstacles that are not course marks: `east`, `north`, `radius` |
+| `hazards` | static hazards (Unity: rock spires and barrels): `kind`, `east`, `north`, `radius`; empty with the `hazards` option off. Whales, motorboats and whirlpools move, so they are not listed. |
 | `land` | where the boat cannot sail, as a grid of 4 m cells round the course. `sim_protocol.land.is_land(grid, east, north)` looks it up; `water_polygon(grid)` gives a shapely polygon for planning. |
 | `map` | the map's name; this repository has the same map in `maps/` (`sprint`, `archipelago`) |
 
@@ -223,6 +224,85 @@ where the others are. Boats collide unless `options={"boat_collisions": False}`.
 A simulator serves one client at a time; several bots racing each other run in
 one program that holds the connection and sends actions for each.
 
+## Sensor profiles
+
+By default a bot knows everything the simulator knows: every boat, the whole
+course, the land. That is fine for racing bots. For training a policy that
+should later sail a real boat, or a vision-language-action model, a scenario
+can say what the policy is given: which **sensors** it reads every step, what
+is on its **chart** before the start, and an optional **instruction**.
+The format and the exact field of every sensor are in
+[Scenarios and courses](scenarios.md#sensors-and-chart).
+
+| Preset | The policy gets every step | It knows beforehand |
+|---|---|---|
+| `full` (default) | everything: its own state, the race, the other boats | the whole `loaded` |
+| `navigator` | position, velocity, heading, yaw rate, heel, speed, wind, depth, contact, its rudder and sail, race state | land, course marks, buoys |
+| `sailor` | the same without depth and race state, plus the onboard camera | land |
+| `vla` | the onboard camera image and the instruction | its own limits only |
+
+```yaml
+# scenarios/unity_sprint_navigator.yaml: unity_sprint.yaml plus
+sensors: navigator
+```
+
+The rules of the race, rewards and task checks still use the full state:
+the program that holds the connection (the harness) judges, the policy only
+sees its share. Island Sprint comes with each preset:
+`unity_sprint_full`, `unity_sprint_navigator`, `unity_sprint_sailor` and
+`unity_sprint_vla` (with an instruction).
+
+**Python.** `sim.load(file)` keeps the scenario's profile in
+`sim.sensor_profile` (the client does not send it; the simulator answers in
+full). `sensors.view` and `sensors.chart` cut an observation and `loaded`
+down to it, as dicts in the protocol's shape:
+
+```python
+from sim_protocol import SimClient
+from sim_protocol.pilot import Autopilot
+from sim_protocol.sensors import chart, view
+
+with SimClient() as sim:
+    loaded = sim.load("unity_sprint_navigator", boats=["me"])
+    profile = sim.sensor_profile                      # or SensorProfile.from_spec("sailor")
+    known = chart(loaded, profile, "me")              # {"boats", "map", "land", "course", "start_time", "buoys"}
+    pilot = Autopilot(sim)
+    obs = pilot.reset(seed=0)
+    while not obs.boats["me"].race.finished:          # judged on the full state
+        seen = view(obs, profile, "me")               # {"time", "race_clock", "wind", "boats": {"me": {...}}, "events"}
+        heading = my_policy(seen, known)
+        obs = pilot.step(0.5, {"me": heading})        # the harness steps with the full observation
+```
+
+A field the profile does not allow is left out, not set to null. With
+cameras, render the profile's cameras and pass them in:
+`view(obs, profile, "me", images={"onboard": sim.render_array("me", "onboard")})`.
+
+**Gymnasium.** `SailEnv` takes the scenario's profile, or `sensors=`:
+
+```python
+env = SailEnv(scenario="unity_sprint_vla", image_size=(224, 224))      # the scenario's: vla
+env = SailEnv(scenario="sprint", sensors="navigator", action_mode="heading")
+```
+
+| Profile | Observation |
+|---|---|
+| `full` | the flat vector of 31 values, as before (a Dict with `"image"` when `camera=` is given) |
+| a profile without camera or instruction | the vector, only the values the profile allows (`env.obs_fields`) |
+| with a camera or an instruction | a Dict: `"state"` (if any value is allowed), `"image"`, `"instruction"` (a Text space) |
+| `vla` | `{"image": uint8 (h, w, 3), "instruction": str}` |
+
+Under a restricted profile `info` holds only `time` and the events the
+profile shows. The full state is in `env.unwrapped.full_observation`, for the
+harness (rewards, logging), never for the policy. `action_mode="heading"`
+makes the action a compass heading that the [autopilot](#heading) steers, as
+a VLA that says "head south" would.
+
+**ROS.** `sim_bridge_node` publishes only the topics the profile allows
+([topics](#as-ros-nodes)): with `vla` there is no `/sense/boat_info`, only
+`/sense/camera/onboard` and `/mission/instruction`. Set the profile in the
+scenario or override it: `scripts/unity_live.sh unity_sprint sensors:=navigator`.
+
 ## Any language
 
 The protocol is JSON over a WebSocket at `ws://127.0.0.1:8765`, one object per
@@ -263,13 +343,35 @@ it out.
 | `/sense/boat_info` | `BoatInfo` | position `x` (east), `y` (north), velocity, `heading` (deg), `yaw_rate` (**rad/s, + = turning left**), rudder, sail |
 | `/sense/heading` | `Heading` | compass degrees |
 | `/sense/wind` | `Wind` | `angle` (from, deg), `speed` (m/s) |
-| `/sense/collision` | `Bool` | aground or colliding |
+| `/sense/collision` | `Bool` | aground (sensor `contact`) |
+| `/sense/depth` | `Float32` | water depth, m (sensor `depth`) |
+| `/sense/race` | `String` | JSON: `race_clock` and the boat's `race` state (sensor `race`) |
+| `/sense/camera/onboard` | `sensor_msgs/Image` | rgb8, 224 × 224, 2 per simulated second (sensor `camera.onboard`; parameters `camera_rate`, `camera_width`, `camera_height`) |
+| `/chart/land`, `/chart/marks`, `/chart/buoys`, `/chart/hazards` | `String`, latched | JSON: the chart item's `loaded` fields |
+| `/mission/instruction` | `String`, latched | the instruction |
 | `/planning/desired_heading` | `Heading` | the heading `controller_node` steers (the autopilot) |
 | `/control/rudder` | `RudderAngle` | `angle`, degrees, + = turn right |
 | `/control/sail` | `SailAngle` | `sail_angle`, degrees, 0 = in |
 | `/planning/mission` | `Route` | the waypoints to sail (from the scenario) |
 | `/planning/target_route` | `Route` | the planner's route, which the follower sails |
 | `/clock` | `Clock` | simulated time: run nodes with `use_sim_time` |
+
+Which `/sense`, `/chart` and `/mission` topics exist follows the scenario's
+[sensor profile](#sensor-profiles). The default (`full`) has all but the
+camera. `/planning/mission` (the scenario's waypoints) is sent only with
+`chart.marks`. Under `vla` there is no mission, so the planner and route
+follower idle: a node of your own publishes `/planning/desired_heading`, and
+`controller_node` steers it.
+
+`controller_node` needs `/sense/boat_info` and `/sense/wind`, so the bridge
+publishes them while the autopilot runs, whatever the profile says. Under a
+profile without them they are the autopilot's, not your node's: it must not
+subscribe to them. `scripts/check_policy_topics.py --scenario <file>` checks
+running nodes against the profile (what they subscribe to and publish), as a
+competition would. The planner loads its land from the map
+files in `maps/` (the `map` launch argument), whatever the chart says: the
+bridge cannot take the land away from it. With `chart.land` off, leave the
+planner out and run a node of your own.
 
 The stack has no race logic yet (start timing, the course rules): it sails the
 scenario's waypoints. That is where a node of your own can start.

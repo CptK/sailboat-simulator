@@ -31,6 +31,9 @@ A scenario is one file in scenarios/ (or anywhere, given by path):
         - {start: [pin, boat], time: 20}
         - {round: top, side: port, via: [[50, 52]]}
         - {finish: [pin, boat]}
+    sensors: navigator                              # optional: what the policy is given (sensors.py)
+    chart: {land: true, marks: true}                # optional: what it knows beforehand
+    instruction: Round the top mark to port.        # optional: the task in words
 
 Positions are local (east, north) metres of the map, as scripts/render_maps.py
 shows them. `load_scenario` checks the file's structure; `check_positions`
@@ -52,6 +55,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+from sim_protocol.sensors import FULL, SensorProfile, SensorsError, profile_from_scenario
 
 
 def _find_repo() -> Path | None:
@@ -112,7 +117,7 @@ MARK_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 SIDES = ("port", "starboard")
 
 _TOP_KEYS = {"description", "map", "boat", "wind", "buoys", "waypoints", "planner", "video",
-             "course"}
+             "course", "sensors", "chart", "instruction"}
 _COURSE_KEYS = {"marks", "sequence", "rounding_radius"}
 #: Keys allowed next to each kind of course element.
 _ELEMENT_KEYS = {"start": {"time"}, "round": {"side", "via"}, "gate": {"via"},
@@ -228,6 +233,8 @@ class Scenario:
     video_enabled: bool = True
     course: Course | None = None
     path: Path | None = None
+    #: What the policy is given (sensors, chart, instruction); full when the file says nothing.
+    sensor_profile: SensorProfile = FULL
 
 
 def list_scenarios(directory: Path = SCENARIOS_DIR) -> list[str]:
@@ -501,6 +508,10 @@ def parse_scenario(data: dict, name: str = "inline", path: Path | None = None) -
         enabled = video.get("enabled", True)
         if not isinstance(enabled, bool):
             fail(f"video enabled: expected true or false, got {enabled!r}")
+        try:
+            sensor_profile = profile_from_scenario(data)
+        except SensorsError as err:
+            fail(str(err))
         speedup = _number(video.get("speedup", DEFAULT_VIDEO_SPEEDUP), "video speedup")
         fps = _number(video.get("fps", DEFAULT_VIDEO_FPS), "video fps", 1.0, 120.0)
         if speedup <= 0:
@@ -526,6 +537,7 @@ def parse_scenario(data: dict, name: str = "inline", path: Path | None = None) -
             video_enabled=enabled,
             course=_course(data["course"]) if "course" in data else None,
             path=path,
+            sensor_profile=sensor_profile,
         )
     except ScenarioError as err:
         if str(err).startswith(label):
@@ -667,7 +679,25 @@ def scenario_to_yaml(scenario: Scenario) -> str:
         lines.append("  enabled: false")
     if scenario.course:
         lines += _course_lines(scenario.course)
+    lines += _profile_lines(scenario.sensor_profile)
     return "\n".join(lines) + "\n"
+
+
+def _profile_lines(profile: SensorProfile) -> list[str]:
+    """sensors, chart, instruction as the file writes them; nothing for full without an instruction."""
+    import json
+
+    data = profile.to_data()
+    lines = []
+    if isinstance(data.get("sensors"), str):
+        lines.append(f"sensors: {data['sensors']}")
+    elif "sensors" in data:
+        lines.append("sensors: [" + ", ".join(data["sensors"]) + "]")
+    if "chart" in data:
+        lines.append("chart: {" + ", ".join(f"{k}: {str(v).lower()}" for k, v in data["chart"].items()) + "}")
+    if "instruction" in data:
+        lines.append(f"instruction: {json.dumps(data['instruction'], ensure_ascii=False)}")
+    return lines
 
 
 def _course_lines(course: Course) -> list[str]:

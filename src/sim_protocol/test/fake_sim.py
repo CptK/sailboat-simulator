@@ -35,6 +35,9 @@ SPRINT_COURSE = {
                  {"finish": ["finish-boat", "finish-pin"], "via": [[132, -224], [108, -268]]}],
 }
 SPRINT_SLOTS = [(-45.0, 0.0), (-45.0, -14.0), (-45.0, 14.0)]
+#: Static hazards on the map (loaded.hazards) while the hazards option is on, as Unity's sprint has some.
+HAZARDS = [{"kind": "rock", "east": 72.5, "north": -133.9, "radius": 1.9},
+           {"kind": "barrel", "east": 88.0, "north": 19.0, "radius": 1.6}]
 
 
 class Refuse(Exception):
@@ -235,7 +238,7 @@ class Session:
         self.ready = False
         self.scenario = name
         return {"type": "loaded", "scenario": name, "map": "sprint", "course": course, "start_time": self.start_time,
-                "buoys": buoys,
+                "buoys": buoys, "hazards": list(HAZARDS) if req.options.get("hazards", True) else [],
                 "boats": [{"id": s["id"], "controller": s["controller"], "profile": "arcade", "limits": LIMITS}
                           for s in specs]}
 

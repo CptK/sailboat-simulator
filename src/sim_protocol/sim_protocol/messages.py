@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 __all__ = [
-    "PROTOCOL_VERSION", "Action", "ApparentWind", "BoatSpec", "BoatState", "Buoy", "Event", "RaceState",
+    "PROTOCOL_VERSION", "Action", "ApparentWind", "BoatSpec", "BoatState", "Buoy", "Event", "Hazard", "RaceState",
     "BoatLimits", "LandGrid", "LoadedBoat", "StartPose", "Vector", "Wind",
     "Hello", "Load", "Reset", "Act", "Step", "Observe", "Render", "ClientMessage",
     "SimHello", "Loaded", "Ok", "Observation", "EventMessage", "Image", "Error", "SimMessage",
@@ -82,6 +82,14 @@ class Buoy(_Model):
     north: float
     color: ColorName | tuple[Unit, Unit, Unit]    # as in a scenario file: a colour name or [r, g, b]
     radius: float = Field(gt=0)                   # m, how far from (east, north) the buoy reaches
+
+
+class Hazard(_Model):
+    """A static hazard in the world (`loaded.hazards`): a rock spire, a barrel; things that move are not listed."""
+    kind: str                                     # "rock", "barrel" (as a collision event's `other` names it)
+    east: float
+    north: float
+    radius: float = Field(gt=0)                   # m, how far from (east, north) it reaches at the waterline
 
 
 class BoatLimits(_Model):
@@ -250,6 +258,7 @@ class Loaded(_Model):
     start_time: float | None              # s after reset of the start gun
     buoys: list[Buoy]                     # every other buoy in the world (obstacles), may be empty
     land: LandGrid | None = None          # land and shallows round the course; None if not sent
+    hazards: list[Hazard] | None = None   # static hazards (rocks, barrels); [] with hazards off, None if not sent
 
 
 class Ok(_Model):

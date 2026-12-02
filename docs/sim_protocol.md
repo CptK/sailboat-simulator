@@ -16,7 +16,9 @@ Changes from 0.1: `hello.protocol` is required; `load` takes an optional
 `name`; `loaded` lists the `buoys` that are not course marks, and
 `loaded.course.marks` only the marks the sequence uses; `race.next` after the
 finish is defined; a collision with such a buoy names `"buoy"`; a second
-client is refused.
+client is refused. Added within 0.2 (optional, so older clients and
+simulators are unaffected): `loaded.hazards`, the static hazards; an inline
+scenario's `sensors`, `chart` and `instruction`, which a simulator ignores.
 
 ## Contents
 
@@ -115,7 +117,7 @@ Fields marked *opt* may be left out; their default is given.
 
 | Field | Type | |
 |---|---|---|
-| `scenario` | string or object | a scenario name the simulator knows, or a whole scenario inline: the scenario YAML as JSON (`map`, `boat`, `wind`, `waypoints`, `course`, ...) |
+| `scenario` | string or object | a scenario name the simulator knows, or a whole scenario inline: the scenario YAML as JSON (`map`, `boat`, `wind`, `waypoints`, `course`, ...). `sensors`, `chart` and `instruction` say what a policy may know; they are the harness's business, so a simulator accepts and ignores them (the Python client does not send them) |
 | `name` | string, *opt* | the name of an inline scenario, echoed in `loaded.scenario` (default `"inline"`; a scenario file has no name field, its name is its file name); ignored when `scenario` is a name |
 | `seed` | integer, *opt* 0 | 0 ≤ seed < 2³¹; seeds the weather: wind (gusts, shifts) and waves; see [Seeds](#seeds) |
 | `boats` | list, *opt* one boat `"boat"` at the scenario's start | the boats in the session, see below |
@@ -200,7 +202,8 @@ Answered with `render`. Rendering never advances time.
 **`loaded`**: `scenario` (its name: the name it was loaded by, `load.name`,
 or `"inline"`), `map`, `boats` (in order, below), `course` (the course as in
 the scenario, `null` if it has none), `start_time` (seconds after reset of the
-start gun, `null` without a course), `buoys` (below), `land` (below; absent
+start gun, `null` without a course), `buoys` (below), `hazards` (below; absent
+or `null` when the simulator does not send it), `land` (below; absent
 or `null` when the simulator does not send it).
 
 `course.marks` lists exactly the marks the sequence uses. A mark that no
@@ -213,6 +216,24 @@ are obstacles for a planner. Each is in the scenario format's buoy form
 (`east`, `north`, `color`: a colour name or `[r, g, b]`) plus `radius`, the
 metres from (`east`, `north`) that the buoy reaches (its collision radius at the
 waterline). An empty list when there are none.
+
+`hazards` lists the static hazards of the world as it was built, for a chart:
+each has a `kind` (the name a collision event gives it in `other`), `east`,
+`north`, and `radius`, the metres from (`east`, `north`) it reaches at the
+waterline. Hazards that move (Unity's whales, motorboats, whirlpools) are not
+listed. An empty list when there are none, e.g. with the `hazards` option off.
+Unity lists its rock spires (`"rock"`, the radius an upper bound of the
+spire's waterline; spires widen below it) and its barrels (`"barrel"`, at
+the anchor each one drifts round, the radius covering the drift). With
+`randomise_hazards`, a `reset` with another seed rebuilds the layouts, and
+`hazards` then describes the world of the `load`'s seed: load again with the
+new seed for its list.
+
+| Field | Type | |
+|---|---|---|
+| `kind` | string | `"rock"`, `"barrel"`, or another kind the simulator names |
+| `east`, `north` | m | the hazard's centre (a barrel: its anchor) |
+| `radius` | m | how far from there it reaches at the waterline |
 
 `land` is where a boat cannot sail, as a grid round the course, so a bot or
 planner can route round islands it has no map of. Cell (row `i`, column `j`)
@@ -420,6 +441,7 @@ simulator ←. With MuJoCo the same session would load a scenario file such as
                          {"round": "m3", "side": "starboard"},
                          {"finish": ["finish-boat", "finish-pin"], "via": [[132, -224], [108, -268]]}]},
  "buoys": [],
+ "hazards": [],
  "land": {"east": -248, "north": -540, "cell": 4, "cols": 159, "rows": 193, "depth": 3,
           "mask": ["000000…", "…"]}}
 ```
@@ -530,6 +552,8 @@ here only to keep the example short)
 An inline scenario on Unity's Island Sprint map with a name, its own course
 and a buoy to keep clear of. The buoy comes back in `loaded.buoys` with the
 radius it has in Unity; the course comes back as sent (every mark is used).
+The map's hazards stay on (no `hazards: false` option): `loaded.hazards` lists
+its 7 rock spires and 27 barrels, two of them shown here.
 
 →
 ```json
@@ -553,7 +577,9 @@ radius it has in Unity; the course comes back as sent (every mark is used).
             "sequence": [{"start": ["pin", "committee"], "time": 5},
                          {"round": "top", "side": "port"},
                          {"finish": ["fin_a", "fin_b"]}]},
- "buoys": [{"east": 70, "north": 16, "color": "yellow", "radius": 0.8}]}
+ "buoys": [{"east": 70, "north": 16, "color": "yellow", "radius": 0.8}],
+ "hazards": [{"kind": "rock", "east": 72.47, "north": -133.92, "radius": 1.88},
+             {"kind": "barrel", "east": 68.15, "north": 49.1, "radius": 1.63}]}
 ```
 
 Errors: a client of another major version, and a lockstep request in real
@@ -601,7 +627,8 @@ listed.
 | `capsized` | — (false) | `capsized` |
 | `race.next`, `ocs`, `finished`, `passed` | — (race logic in the stack: roadmap step 6) | `RaceEntrant.NextWaypoint` (course length once `Finished`), `Ocs`, `Finished`, `PassTimes` |
 | `loaded.land` | the map (`map_path`): `maps/unity_<map>.geojson`, exported by `scripts/export_unity_maps.py` | `IslandManager.GetWaterDepth` at each cell's centre |
-| `loaded.buoys` | — | `RaceMapDefinition.marks` the course does not use (channel buoys, danger marks) and the scenario's `buoys`, spawned as `FloatingMark`s |
+| `loaded.buoys` | `/chart/buoys` (JSON, with chart `buoys`) | `RaceMapDefinition.marks` the course does not use (channel buoys, danger marks) and the scenario's `buoys`, spawned as `FloatingMark`s |
+| `loaded.hazards` | `/chart/hazards` (JSON, with chart `hazards`) | `RaceManager.Rocks` (radius × 1.25, the spire's widest waterline) and `RaceManager.Barrels` (`anchor`; radius: the barrel's collider plus `driftRadius`) |
 | `race_clock` | — | `RaceManager.RaceClock` |
 | `time` | the simulated `/clock` | `EnvironmentManager.SimTime` |
 | `load.scenario` | `/env/create` (`EnvironmentCreation`) + map name | built in: `"sprint"` (`RaceMaps.Sprint`), `"archipelago"` (`RaceMaps.Archipelago`); inline: a scenario on one of those maps (`"map": "sprint"` or `"archipelago"`), built as a `RaceMapDefinition` (course mapping in `scenarios/README.md`); scenarios on the KML maps only after shared maps (roadmap step 7) |

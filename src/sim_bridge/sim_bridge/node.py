@@ -7,8 +7,36 @@ It speaks docs/sim_protocol.md to the simulator at `url` and the
 simulation node's topics to the stack, so the planner, follower and controller
 run unchanged:
 
-    publishes   /sense/boat_info, /sense/heading, /sense/wind, /sense/collision, /clock
+    publishes   /sense/boat_info, /sense/heading, /sense/wind, /sense/collision, /sense/depth,
+                /sense/race, /sense/camera/<camera>, /chart/<item>, /mission/instruction, /clock
     subscribes  /control/rudder, /control/sail, /env/reset_simulation
+
+Which /sense, /chart and /mission topics exist follows the scenario's sensor
+profile (its `sensors`, `chart`, `instruction`; sim_protocol.sensors), or the
+`sensors` parameter: a policy node sees only what the profile allows. Without
+either, the profile is full: every topic but the camera. The bridge itself
+holds the full state; the judging (race rules) stays in the simulator.
+
+| topic | type | published with |
+|---|---|---|
+| /sense/boat_info | BoatInfo | gps, compass and speed (rudder and sail: rig, else NaN) |
+| /sense/heading | Heading | compass |
+| /sense/wind | Wind | wind (the true wind at the boat) |
+| /sense/collision | Bool | contact (aground) |
+| /sense/depth | Float32 | depth (NaN where the simulator has none) |
+| /sense/race | String, JSON | race: race_clock and the boat's race state, every step |
+| /sense/camera/<camera> | sensor_msgs/Image rgb8 | camera.<camera>, at camera_rate (simulated Hz) |
+| /chart/land, /chart/marks, /chart/buoys, /chart/hazards | String, JSON, latched | the chart item |
+| /mission/instruction | String, latched | an instruction |
+| /planning/mission, /env/wind | Route, Wind | chart marks (the waypoints sail the course) |
+
+With `autopilot` (the default) /sense/boat_info and /sense/wind are published
+whatever the profile says: they are controller_node's inputs, so a policy
+without instruments (vla) can still steer by /planning/desired_heading. A
+policy node under such a profile must not read them; the profile says what a
+policy may use (sim_bridge.topics), and scripts/check_policy_topics.py checks
+a running node against it. Set autopilot false when the policy steers
+/control/* itself.
 
 It loads `scenario` (a scenario file, sent inline, or a name the simulator
 knows) and steps it in lockstep: every `step` simulated seconds it sends the
@@ -31,6 +59,8 @@ changes (the simulator's wind comes from the scenario).
 
 from __future__ import annotations
 
+import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -42,9 +72,13 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from boat_msgs.msg import BoatInfo, Heading, Location, Route, RudderAngle, SailAngle, Wind
 from builtin_interfaces.msg import Time
 from rosgraph_msgs.msg import Clock
-from std_msgs.msg import Bool
+from sensor_msgs.msg import Image
+from std_msgs.msg import Bool, Float32, String
+
+from sim_protocol.sensors import CHART, SensorProfile, chart
 
 from sim_bridge.physics import ProtocolPhysics, opponent_start
+from sim_bridge.topics import AUTOPILOT_INPUTS, published_topics, sense_topics
 
 #: Seconds between repeats of the mission until the planner publishes a route.
 MISSION_REPEAT = 2.0
@@ -52,6 +86,8 @@ MISSION_REPEAT = 2.0
 #: The planner's route topic is latched (graph_route_planner ROUTE_QOS).
 ROUTE_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.TRANSIENT_LOCAL)
+#: Chart and instruction: latched, so a node that starts later still gets them.
+LATCHED = ROUTE_QOS
 
 
 def _resolve_scenario(spec: str):
@@ -83,6 +119,12 @@ class SimBridge(Node):
         p("wind_source", "boat")          # "boat" (wind at the boat) or "mean"
         p("publish_clock", True)
         p("publish_mission", True)
+        p("sensors", "")                  # "": the scenario's profile; else a preset or "gps,compass,..."
+        p("instruction", "")              # "": the scenario's
+        p("camera_rate", 2.0)             # Hz of simulated time: images cost a render each
+        p("camera_width", 224)
+        p("camera_height", 224)
+        p("autopilot", True)              # controller_node runs: publish its inputs whatever the profile
         get = lambda name: self.get_parameter(name).value  # noqa: E731
 
         scenario = get("scenario")
@@ -110,19 +152,61 @@ class SimBridge(Node):
             f"{hello.simulator} {hello.simulator_version} at {get('url')}: scenario {loaded.scenario} "
             f"on map {loaded.map}, boat {self.physics.boat}, step {self.physics.timestep:g} s"
             + (f", gun at {loaded.start_time:g} s" if loaded.start_time is not None else ""))
+        profile = self.physics.client.sensor_profile
+        if get("sensors"):
+            profile = SensorProfile.from_spec(get("sensors"), profile.instruction)
+        if get("instruction"):
+            profile = profile.with_instruction(get("instruction"))
+        self.profile = profile
+        self.get_logger().info(f"sensor profile {profile.describe()}"
+                               + (f'; instruction "{profile.instruction}"' if profile.instruction else ""))
 
         self.create_subscription(RudderAngle, "/control/rudder", lambda m: self.physics.set_rudder(m.angle), 1)
         self.create_subscription(SailAngle, "/control/sail", lambda m: self.physics.set_sail_angle(m.sail_angle), 1)
         self.create_subscription(Bool, "/env/reset_simulation", self._on_reset, 1)
         self.create_subscription(Wind, "/env/wind", self._on_wind, 1)
-        self.heading_pub = self.create_publisher(Heading, "/sense/heading", 1)
-        self.wind_pub = self.create_publisher(Wind, "/sense/wind", 1)
-        self.boat_info_pub = self.create_publisher(BoatInfo, "/sense/boat_info", 1)
-        self.collision_pub = self.create_publisher(Bool, "/sense/collision", 1)
+        has = profile.has
+        topics = published_topics(profile, autopilot=bool(get("autopilot")))   # sim_bridge.topics: one table
+        hidden = sorted(set(AUTOPILOT_INPUTS) & topics - sense_topics(profile))
+        if hidden:
+            self.get_logger().info(f"autopilot: publishing {', '.join(hidden)} for controller_node; "
+                                   "not part of the profile, a policy must not read them")
+
+        def pub(msg_type, topic):
+            return self.create_publisher(msg_type, topic, 1) if topic in topics else None
+        self.heading_pub = pub(Heading, "/sense/heading")
+        self.wind_pub = pub(Wind, "/sense/wind")
+        self.boat_info_pub = pub(BoatInfo, "/sense/boat_info")
+        self.collision_pub = pub(Bool, "/sense/collision")
+        self.depth_pub = pub(Float32, "/sense/depth")
+        self.race_pub = pub(String, "/sense/race")
         self.clock_pub = self.create_publisher(Clock, "/clock", 10) if get("publish_clock") else None
 
+        # cameras: rendered every 1 / camera_rate simulated seconds (a render costs wall time)
+        self.camera_pubs = {}
+        self.camera_size = (int(get("camera_width")), int(get("camera_height")))
+        self.camera_period = 1.0 / float(get("camera_rate")) if get("camera_rate") > 0 else math.inf
+        self.next_image = 0.0
+        for cam in profile.cameras:
+            if cam in hello.cameras:
+                self.camera_pubs[cam] = self.create_publisher(Image, f"/sense/camera/{cam}", 1)
+            else:
+                self.get_logger().warn(f"the profile has camera.{cam}, but the simulator renders "
+                                       f"{hello.cameras or 'no images (headless)'}: no /sense/camera/{cam}")
+
+        # what is known beforehand: latched, once
+        known = chart(loaded, profile, self.physics.boat)
+        for item in profile.chart:
+            msg = String(data=json.dumps({k: known.get(k) for k in CHART[item]}))
+            self._latched(f"/chart/{item}", msg)
+        if profile.instruction:
+            self._latched("/mission/instruction", String(data=profile.instruction))
+
         self.mission = None
-        if get("publish_mission"):
+        if get("publish_mission") and not has("chart.marks"):
+            self.get_logger().info("publish_mission: the chart has no marks, so no mission is sent "
+                                   "(a policy of the profile decides where to go)")
+        elif get("publish_mission"):
             self.mission = self._mission()
             self.mission_pub = self.create_publisher(Route, "/planning/mission", 1)
             self.env_wind_pub = self.create_publisher(Wind, "/env/wind", 1)
@@ -139,6 +223,11 @@ class SimBridge(Node):
         self._publish()
         # The node itself keeps the wall clock: it is what paces simulated time.
         self.timer = self.create_timer(self.physics.timestep / self.realtime_factor / 2, self._tick)
+
+    def _latched(self, topic: str, msg: String) -> None:
+        publisher = self.create_publisher(String, topic, LATCHED)
+        publisher.publish(msg)
+        setattr(self, "_pub_" + topic.strip("/").replace("/", "_"), publisher)   # keep it alive
 
     def _mission(self) -> Route | None:
         if not isinstance(self.scenario_spec, Path):
@@ -176,6 +265,9 @@ class SimBridge(Node):
         if self.physics.time + self.physics.timestep > target:
             return
         self.physics.step()
+        if self.camera_pubs and self.physics.time + 1e-9 >= self.next_image:
+            self.next_image = max(self.next_image + self.camera_period, self.physics.time)
+            self._publish_images()
         for event in self.physics.observation.events:
             if event.boat in (None, self.physics.boat) and event.kind not in ("collision",):
                 self.get_logger().info(f"t={event.time:.1f} s: {event.kind}"
@@ -190,15 +282,45 @@ class SimBridge(Node):
     def _publish(self) -> None:
         s = self.physics.get_status()
         self._publish_clock()
-        self.heading_pub.publish(Heading(heading=float(s["heading"])))
-        self.wind_pub.publish(Wind(angle=float(s["wind_dir"]), speed=float(s["wind_speed"])))
-        self.boat_info_pub.publish(BoatInfo(
+        wind = Wind(angle=float(s["wind_dir"]), speed=float(s["wind_speed"]))
+        rig = self.profile.has("rig")
+        info = BoatInfo(
             x=float(s["x"]), y=float(s["y"]),
             velocity_x=float(s["vel_x"]), velocity_y=float(s["vel_y"]),
             velocity_magnitude=float(s["speed"]), yaw_rate=float(s["yaw_rate"]),
             heading=float(s["heading"]), rudder_angle=float(s["rudder"]),
-            sail_angle=float(s["sail_angle"])))
-        self.collision_pub.publish(Bool(data=bool(s["collision"])))
+            sail_angle=float(s["sail_angle"]))
+        if self.heading_pub is not None:
+            self.heading_pub.publish(Heading(heading=float(s["heading"])))
+        if self.wind_pub is not None:
+            self.wind_pub.publish(wind)
+        if self.boat_info_pub is not None:
+            if not rig:
+                info.rudder_angle = info.sail_angle = math.nan
+            self.boat_info_pub.publish(info)
+        if self.collision_pub is not None:
+            self.collision_pub.publish(Bool(data=bool(s["collision"])))
+        state = self.physics.state
+        if self.depth_pub is not None:
+            self.depth_pub.publish(Float32(data=float(state.depth) if state.depth is not None else math.nan))
+        if self.race_pub is not None:
+            race = state.race.model_dump(mode="json") if state.race is not None else None
+            self.race_pub.publish(String(data=json.dumps({"time": self.physics.time,
+                                                          "race_clock": self.physics.observation.race_clock,
+                                                          "race": race})))
+
+    def _publish_images(self) -> None:
+        from sim_protocol import image_array
+
+        t = self.physics.time + self.clock_offset
+        w, h = self.camera_size
+        for cam, publisher in self.camera_pubs.items():
+            pixels = image_array(self.physics.client.render(self.physics.boat, cam, w, h, "jpeg"))
+            msg = Image(height=pixels.shape[0], width=pixels.shape[1], encoding="rgb8", is_bigendian=0,
+                        step=pixels.shape[1] * 3, data=pixels.tobytes())
+            msg.header.stamp = Time(sec=int(t), nanosec=int((t - int(t)) * 1e9))
+            msg.header.frame_id = f"camera_{cam}"
+            publisher.publish(msg)
 
     def _on_route(self, msg: Route) -> None:
         if msg.waypoints and not self.route_seen:
@@ -210,6 +332,7 @@ class SimBridge(Node):
             return
         self.physics.observation = self.physics.client.reset(self.seed)
         self.wall_start, self.sim_start = time.monotonic(), self.physics.time
+        self.next_image = 0.0
         if self.mission is not None:
             self.route_seen, self.next_mission = False, 0.0
             self.last_wait = time.monotonic()

@@ -8,7 +8,7 @@ sail the Unity boat: waves, gusts, wind shifts and heel included.
 | | |
 |---|---|
 | `sim_bridge.physics.ProtocolPhysics` | The simulator as physics with `SailboatSimulation`'s methods (`step`, `get_status`, `set_rudder`, ...), stepped in lockstep. No ROS. |
-| `sim_bridge_node` | The simulation node's topics over it: publishes `/sense/boat_info`, `/sense/heading`, `/sense/wind`, `/sense/collision`, `/clock`; subscribes `/control/rudder`, `/control/sail`, `/env/reset_simulation`. |
+| `sim_bridge_node` | The simulation node's topics over it: publishes `/sense/boat_info`, `/sense/heading`, `/sense/wind`, `/sense/collision`, `/clock`, and, as the scenario's [sensor profile](#sensor-profiles) allows, `/sense/depth`, `/sense/race`, `/sense/camera/<camera>`, `/chart/*`, `/mission/instruction`; subscribes `/control/rudder`, `/control/sail`, `/env/reset_simulation`. |
 | `resource/unity_profile.yaml` | The stack's parameters for the Unity boat (6.5 m hull, turns at 10-15 deg/s), layered over each package's `parameters.yaml`. |
 
 Needs `sim_protocol` (`pip install -e src/sim_protocol`, in `requirements.txt`).
@@ -50,6 +50,69 @@ Live, with ROS nodes and the ROS clock (from a Docker container the server is
   repeating until the planner publishes a route, and keeps simulated time still
   until then (the planner takes tens of wall seconds to build its graph).
 - `/env/create` and `/env/wind` changes do nothing: the scenario sets both.
+
+## Sensor profiles
+
+A scenario's `sensors`, `chart` and `instruction` (format:
+[scenarios/README.md](../../scenarios/README.md#sensors-and-chart)) decide which topics a
+policy may use, and the bridge publishes those. The bridge holds the
+full state; the simulator judges the race. Without them the profile is `full`: every topic below
+but the camera, as before.
+
+| Topic | Type | Published with |
+|---|---|---|
+| `/sense/boat_info` | `BoatInfo` | `gps`, `compass` and `speed` (rudder and sail with `rig`, else NaN) |
+| `/sense/heading` | `Heading` | `compass` |
+| `/sense/wind` | `Wind` | `wind`: the true wind at the boat |
+| `/sense/collision` | `Bool` | `contact`: aground |
+| `/sense/depth` | `std_msgs/Float32` | `depth`, m (NaN where the simulator has none) |
+| `/sense/race` | `std_msgs/String` | `race`: JSON `{"time", "race_clock", "race"}`, every step |
+| `/sense/camera/<camera>` | `sensor_msgs/Image` | `camera.<camera>`, if the simulator renders (Unity with graphics): rgb8, `camera_width` × `camera_height`, `camera_rate` images per simulated second |
+| `/chart/land`, `/chart/marks`, `/chart/buoys`, `/chart/hazards` | `std_msgs/String`, latched | the chart item: JSON of its `loaded` fields (`{"map", "land"}`, `{"course", "start_time"}`, `{"buoys"}`, `{"hazards"}`) |
+| `/mission/instruction` | `std_msgs/String`, latched | an instruction |
+| `/planning/mission`, `/env/wind` | `Route`, `Wind` | `chart.marks`: the scenario's waypoints sail the course |
+Other boats (sensor `boats`) are not published.
+
+**The autopilot's inputs.** `controller_node` steers `/planning/desired_heading` from
+`/sense/boat_info` and `/sense/wind`, so with `autopilot` (the default) the bridge publishes
+those two whatever the profile says. Under a profile without them (`vla`) they are there for the
+controller only: a policy node must not subscribe to them. The profile says what a policy may
+use; `sim_bridge/topics.py` holds that table (the bridge publishes by it), and
+`scripts/check_policy_topics.py` checks running nodes against it:
+
+    python3 scripts/check_policy_topics.py --scenario scenarios/unity_sprint_vla.yaml --watch 120
+
+It lists every node but the stack's own, with what it subscribes to and publishes, and exits 1
+when one goes beyond the profile (a policy publishes only `/planning/desired_heading`, or
+`/control/*` with `--commands direct`). For a competition: hand out the launch file, run each
+submission in its own container, and run the check beside it. It sees ROS topics only; files and
+other network access are the container's to restrict.
+
+What runs with each preset:
+
+| Preset | Planner and route follower | Your node |
+|---|---|---|
+| `full`, `navigator` | sail the mission as before | may replace any of them |
+| `sailor` | have `/sense/boat_info` but no mission (no marks on the chart) | publishes `/planning/mission` or `/planning/desired_heading` from the camera and the land |
+| `vla` | idle: no mission (and they must not read the autopilot's inputs) | publishes `/planning/desired_heading` from `/sense/camera/onboard` and `/mission/instruction` |
+
+The planner and route follower load the land from `maps/` (the `map` launch argument), not from
+`/chart/land`, so the bridge cannot take it away from them: with `chart.land` off, leave them
+out.
+
+Parameters (launch arguments of `sim_bridge.launch.py`; `sensors` and `camera_rate` also of
+`launch_graph.py`):
+
+| Parameter | Default | |
+|---|---|---|
+| `sensors` | `""` | the scenario's profile; or a preset (`navigator`), or sensors `gps,compass,...` (the chart then: everything) |
+| `instruction` | `""` | the scenario's; or this text |
+| `camera_rate` | 2.0 | images per simulated second; each costs a render (Unity: about 7 ms for 224 × 224 on a laptop) |
+| `camera_width`, `camera_height` | 224, 224 | pixels |
+| `autopilot` | true | publish `/sense/boat_info` and `/sense/wind` for `controller_node` whatever the profile; false when a policy steers `/control/*` itself |
+
+    scripts/unity_live.sh unity_sprint_vla                   # the scenario's profile
+    scripts/unity_live.sh unity_sprint sensors:=navigator    # another one
 
 ## Maps
 

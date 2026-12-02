@@ -22,6 +22,14 @@ one after it as distance and relative bearing, the kind of the next element,
 time to the gun, flags. With ``camera=...`` the observation is a Dict:
 ``{"state": vector, "image": uint8 (height, width, 3)}``.
 
+**Sensors**: a scenario's ``sensors`` / ``chart`` / ``instruction`` (or the
+``sensors=`` argument) limit the observation to what the policy may know
+(sim_protocol.sensors): the vector keeps only the fields whose sensors and
+chart items the profile has (``env.obs_fields``), ``"image"`` comes from the
+profile's camera, ``"instruction"`` is a Text space. ``vla``: ``{"image",
+"instruction"}``. Reward, termination and judging still use the full state;
+``env.unwrapped.full_observation`` holds it, for the harness only.
+
 **Reward**: ``ProgressReward`` (replaceable with ``reward_fn``).
 
 **Episode**: terminated when the boat finishes or capsizes, truncated at
@@ -35,6 +43,7 @@ seeded first reset makes the whole sequence of episodes reproducible.
 from __future__ import annotations
 
 import math
+import string
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -47,8 +56,9 @@ from gymnasium import spaces
 from sim_protocol.client import DEFAULT_URL, SimClient
 from sim_protocol.course import RaceCourse, bearing, distance_to, wrap180
 from sim_protocol.messages import Action, BoatLimits, BoatState, Observation
+from sim_protocol.sensors import SensorProfile, view
 
-__all__ = ["SailEnv", "ProgressReward", "OBS_FIELDS", "RewardFn"]
+__all__ = ["SailEnv", "ProgressReward", "OBS_FIELDS", "OBS_NEEDS", "RewardFn"]
 
 #: The observation vector: (name, low, high). Values are scaled as described and clipped to [low, high].
 OBS_FIELDS: list[tuple[str, float, float]] = [
@@ -85,6 +95,26 @@ OBS_FIELDS: list[tuple[str, float, float]] = [
     ("capsized", 0.0, 1.0),
 ]
 _KINDS = ("start", "round", "gate", "finish")
+
+_NEXT = ("gps", "compass", "race", "chart.marks")        # where the next element is, relative to the bow
+#: What each OBS_FIELDS value needs (sim_protocol.sensors): sensors, and chart items as "chart.<item>".
+#: A restricted profile keeps the fields whose needs it has, in OBS_FIELDS order.
+OBS_NEEDS: dict[str, tuple[str, ...]] = {
+    "speed_forward": ("gps", "compass"), "speed_sideways": ("gps", "compass"),
+    "yaw_rate": ("compass",), "heel": ("compass",),
+    "rudder": ("rig",), "sail": ("rig",), "boom": ("rig",),
+    "apparent_wind_sin": ("wind",), "apparent_wind_cos": ("wind",), "apparent_wind_speed": ("wind",),
+    "true_wind_sin": ("wind", "compass"), "true_wind_cos": ("wind", "compass"), "true_wind_speed": ("wind",),
+    "next_distance": _NEXT, "next_bearing_sin": _NEXT, "next_bearing_cos": _NEXT,
+    "after_distance": ("race", "chart.marks"),
+    "after_bearing_sin": ("compass", "race", "chart.marks"), "after_bearing_cos": ("compass", "race", "chart.marks"),
+    "next_is_start": ("race", "chart.marks"), "next_is_round": ("race", "chart.marks"),
+    "next_is_gate": ("race", "chart.marks"), "next_is_finish": ("race", "chart.marks"),
+    "next_side": ("race", "chart.marks"),
+    "time_to_gun": ("race",), "ocs": ("race",), "progress": ("race",),
+    "depth": ("depth",),
+    "aground": ("contact",), "collision": ("contact",), "capsized": ("contact",),
+}
 
 #: reward_fn(previous observation, observation, boat id, course, seconds) -> reward
 RewardFn = Callable[[Observation, Observation, str, RaceCourse, float], float]
@@ -146,7 +176,15 @@ class SailEnv(gym.Env):
         max_time: Simulated seconds after reset at which an episode is truncated.
         action_units: "normalized" ([-1, 1] mapped to the boat's limits) or "degrees".
         camera: Add a camera image to the observation ("onboard", "chase", "chart"); needs cameras.
+            With a restricted sensor profile the camera is the profile's own (``camera.onboard``).
         image_size: (width, height) of that image.
+        sensors: What the policy may know (sim_protocol.sensors): a preset ("full", "navigator",
+            "sailor", "vla"), a list of sensors, or a SensorProfile. None: the scenario's own
+            (``sensors`` / ``chart`` / ``instruction`` in its file; full for a simulator's built-in one).
+        instruction: The task in words; replaces the scenario's. Adds "instruction" to the observation.
+        action_mode: "direct" (``[rudder, sail]``) or "heading" (``[heading]``: the compass heading to
+            sail, normalized -1..1 = -180..180 deg, or degrees 0..360; the stack's controller steers
+            and trims, sim_protocol.pilot; needs scipy and src/controller).
         reward_fn: Replaces ``ProgressReward()``.
         render_mode: None or "rgb_array" (a "chase" image; needs cameras).
         client: An open SimClient to use instead of connecting (it is not closed by `close`).
@@ -159,16 +197,20 @@ class SailEnv(gym.Env):
                  options: Mapping[str, Any] | None = None, control_period: float = 0.5, max_time: float = 400.0,
                  action_units: str = "normalized", camera: str | None = None,
                  image_size: tuple[int, int] = (96, 96), reward_fn: RewardFn | None = None,
-                 render_mode: str | None = None, client: SimClient | None = None):
+                 render_mode: str | None = None, client: SimClient | None = None,
+                 sensors: str | Sequence[str] | SensorProfile | None = None, instruction: str | None = None,
+                 action_mode: str = "direct"):
         if action_units not in ("normalized", "degrees"):
             raise ValueError(f"action_units: 'normalized' or 'degrees', got {action_units!r}")
+        if action_mode not in ("direct", "heading"):
+            raise ValueError(f"action_mode: 'direct' or 'heading', got {action_mode!r}")
         if render_mode not in (None, *self.metadata["render_modes"]):
             raise ValueError(f"render_mode: None or 'rgb_array', got {render_mode!r}")
         self.boat = boat
         self.control_period = float(control_period)
         self.max_time = float(max_time)
         self.action_units = action_units
-        self.camera = camera
+        self.action_mode = action_mode
         self.image_size = tuple(image_size)
         self.reward_fn: RewardFn = reward_fn or ProgressReward()
         self.render_mode = render_mode
@@ -179,12 +221,6 @@ class SailEnv(gym.Env):
         if abs(ticks - round(ticks)) > 1e-6:
             warnings.warn(f"control_period {control_period} s is {ticks:g} ticks of {self.client.hello.tick} s; "
                           f"the simulator rounds each step to whole ticks", stacklevel=2)
-        cameras = self.client.hello.cameras
-        for wanted in filter(None, (camera, "chase" if render_mode else None)):
-            if wanted not in cameras:
-                self.close()
-                raise ValueError(f"camera {wanted!r} needs a simulator with cameras; this one has {cameras or 'none'}")
-
         if isinstance(opponents, int):
             opponents = [{"id": f"bot{k + 1}", "controller": "builtin"} for k in range(opponents)]
         loaded = self.client.load(scenario, boats=[{"id": boat}, *opponents],
@@ -194,9 +230,39 @@ class SailEnv(gym.Env):
             raise ValueError("SailEnv needs a scenario with a course")
         self.course: RaceCourse = self.client.course
         self.limits: BoatLimits = next(b.limits for b in loaded.boats if b.id == boat)
+        try:
+            own = self.client.sensor_profile               # the scenario's
+            text = instruction if instruction is not None else own.instruction
+            profile = (SensorProfile.from_spec(sensors) if sensors is not None else own).with_instruction(text)
+        except ValueError:
+            self.close()
+            raise
+        #: What the policy is given (sim_protocol.sensors).
+        self.profile: SensorProfile = profile
+
+        # the camera: the profile's own; with a full profile also the camera argument, as before
+        if len(profile.cameras) > 1:
+            self.close()
+            raise ValueError(f"SailEnv takes one camera; the sensor profile has {', '.join(profile.cameras)}")
+        if camera and not profile.is_full and camera not in profile.cameras:
+            self.close()
+            raise ValueError(f"camera {camera!r} is not a sensor of the profile ({profile.describe()})")
+        self.camera = profile.cameras[0] if profile.cameras else camera
+        cameras = self.client.hello.cameras
+        for wanted in filter(None, (self.camera, "chase" if render_mode else None)):
+            if wanted not in cameras:
+                self.close()
+                raise ValueError(f"camera {wanted!r} needs a simulator with cameras; this one has {cameras or 'none'}")
 
         lim = self.limits
-        if action_units == "normalized":
+        if action_mode == "heading":
+            from sim_protocol.pilot import Autopilot
+            self.pilot = Autopilot(self.client)
+            if action_units == "normalized":
+                self.action_space = spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
+            else:
+                self.action_space = spaces.Box(0.0, 360.0, shape=(1,), dtype=np.float32)
+        elif action_units == "normalized":
             self.action_space = spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
         else:
             self.action_space = spaces.Box(np.array([-lim.rudder_max, lim.boom_range[0]], dtype=np.float32),
@@ -204,13 +270,25 @@ class SailEnv(gym.Env):
                                            dtype=np.float32)
         self._low = np.array([f[1] for f in OBS_FIELDS], dtype=np.float32)
         self._high = np.array([f[2] for f in OBS_FIELDS], dtype=np.float32)
-        state_space = spaces.Box(self._low, self._high, dtype=np.float32)
-        if camera:
+        #: The names of the observation vector's values: OBS_FIELDS, or those the profile allows.
+        self.obs_fields: list[str] = [name for name, _, _ in OBS_FIELDS
+                                      if all(profile.has(n) for n in OBS_NEEDS[name])]
+        self._keep = np.array([i for i, (name, _, _) in enumerate(OBS_FIELDS) if name in self.obs_fields],
+                              dtype=np.intp)
+        parts: dict[str, spaces.Space] = {}
+        if self.obs_fields:
+            parts["state"] = spaces.Box(self._low[self._keep], self._high[self._keep], dtype=np.float32)
+        if self.camera:
             w, h = self.image_size
-            self.observation_space = spaces.Dict(
-                {"state": state_space, "image": spaces.Box(0, 255, shape=(h, w, 3), dtype=np.uint8)})
-        else:
-            self.observation_space = state_space
+            parts["image"] = spaces.Box(0, 255, shape=(h, w, 3), dtype=np.uint8)
+        if profile.instruction:
+            text = profile.instruction
+            charset = string.printable + "".join(sorted(set(text) - set(string.printable)))
+            parts["instruction"] = spaces.Text(max_length=max(1024, len(text)), min_length=1, charset=charset)
+        if not parts:
+            self.close()
+            raise ValueError(f"the sensor profile gives the policy nothing to observe ({profile.describe()})")
+        self.observation_space = parts["state"] if list(parts) == ["state"] else spaces.Dict(parts)
         self._obs: Observation | None = None
 
     # ── gymnasium API ───────────────────────────────────────────────────────
@@ -218,14 +296,20 @@ class SailEnv(gym.Env):
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         super().reset(seed=seed)
         weather = seed if seed is not None else int(self.np_random.integers(0, 2**31 - 1))
-        self._obs = self.client.reset(seed=weather)
+        if self.action_mode == "heading":
+            self._obs = self.pilot.reset(seed=weather)
+        else:
+            self._obs = self.client.reset(seed=weather)
         return self._observation(self._obs), self._info(self._obs, weather=weather)
 
     def step(self, action):
         if self._obs is None:
             raise RuntimeError("call reset() before step()")
         prev = self._obs
-        obs = self.client.step(self.control_period, {self.boat: self.action_to_command(action)})
+        if self.action_mode == "heading":
+            obs = self.pilot.step(self.control_period, {self.boat: self.action_to_heading(action)})
+        else:
+            obs = self.client.step(self.control_period, {self.boat: self.action_to_command(action)})
         self._obs = obs
         me = obs.boats[self.boat]
         reward = self.reward_fn(prev, obs, self.boat, self.course, obs.time - prev.time)
@@ -257,6 +341,12 @@ class SailEnv(gym.Env):
             rudder, sail = a
         return Action(rudder=float(np.clip(rudder, -45, 45)), sail=float(np.clip(sail, 0, 90)))
 
+    def action_to_heading(self, action) -> float:
+        """action_mode "heading": an action as the compass heading to sail (degrees, [0, 360))."""
+        a = float(np.clip(np.asarray(action, dtype=np.float64).reshape(1), self.action_space.low,
+                          self.action_space.high)[0])
+        return (a * 180.0) % 360.0 if self.action_units == "normalized" else a % 360.0
+
     def command_to_action(self, rudder: float, sail: float) -> np.ndarray:
         """Degrees as an action of the action space (the inverse of action_to_command)."""
         lim = self.limits
@@ -268,7 +358,9 @@ class SailEnv(gym.Env):
         return np.clip(a, self.action_space.low, self.action_space.high).astype(np.float32)
 
     def state_vector(self, obs: Observation) -> np.ndarray:
-        """The flat observation vector (OBS_FIELDS) of the agent's boat."""
+        """The whole flat vector (every OBS_FIELDS value) of the agent's boat, from the full state.
+
+        For the harness; the policy gets ``policy_vector`` (the fields its profile allows)."""
         b: BoatState = obs.boats[self.boat]
         lim = self.limits
         hdg = math.radians(b.heading)
@@ -307,17 +399,38 @@ class SailEnv(gym.Env):
         ]
         return np.clip(np.asarray(values, dtype=np.float32), self._low, self._high)
 
+    def policy_vector(self, obs: Observation) -> np.ndarray:
+        """The observation vector the policy gets: the values of ``obs_fields``."""
+        full = self.state_vector(obs)
+        return full if len(self._keep) == len(OBS_FIELDS) else full[self._keep]
+
     def _observation(self, obs: Observation):
-        state = self.state_vector(obs)
-        if not self.camera:
-            return state
-        w, h = self.image_size
-        return {"state": state, "image": self.client.render_array(self.boat, self.camera, w, h)}
+        parts = {}
+        if self.obs_fields:
+            parts["state"] = self.policy_vector(obs)
+        if self.camera:
+            w, h = self.image_size
+            parts["image"] = self.client.render_array(self.boat, self.camera, w, h)
+        if self.profile.instruction:
+            parts["instruction"] = self.profile.instruction
+        return parts["state"] if list(parts) == ["state"] else parts
 
     def _info(self, obs: Observation, **extra) -> dict:
+        if not self.profile.is_full:
+            # nothing the profile hides: the policy's clock and the events it may see
+            seen = view(obs, self.profile, self.boat)
+            return {"time": obs.time, "events": seen["events"], **extra}
         b = obs.boats[self.boat]
         return {"time": obs.time, "race_clock": obs.race_clock, "next": b.race.next, "finished": b.race.finished,
                 "events": [e.model_dump() for e in obs.events], **extra}
+
+    @property
+    def full_observation(self) -> Observation | None:
+        """The simulator's full observation of the last reset or step: every boat, the race, the events.
+
+        Harness only (rewards, success checks, logs): under a restricted sensor profile it holds what
+        the policy must not see. Same as ``last_observation``."""
+        return self._obs
 
     @property
     def last_observation(self) -> Observation | None:

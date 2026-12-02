@@ -9,6 +9,8 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>boat_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
+  <!-- /sense/camera/<camera>: images, with a camera in the sensor profile -->
+  <exec_depend>sensor_msgs</exec_depend>
   <!-- /clock: the bridge owns the ROS clock -->
   <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>rosgraph_msgs</exec_depend>

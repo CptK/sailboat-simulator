@@ -18,9 +18,16 @@ def generate_launch_description():
         'hazards': ('false', "The simulator's hazards (barrels, whales, ...)"),
         'opponent': ('false', "The simulator's own bot as a second boat"),
         'wind_source': ('boat', '/sense/wind: the wind at the boat, or the scenario\'s mean'),
+        'sensors': ('', "What a policy is given: a preset (full, navigator, sailor, vla) or "
+                        "'gps,compass,...'; empty: the scenario's own"),
+        'instruction': ('', "The task in words for /mission/instruction; empty: the scenario's"),
+        'camera_rate': ('2.0', 'Camera images per simulated second (each costs a render)'),
+        'camera_width': ('224', 'Camera image width, pixels'),
+        'camera_height': ('224', 'Camera image height, pixels'),
     }
     types = {'realtime_factor': float, 'step': float, 'seed': int, 'wave_height': float,
-             'hazards': bool, 'opponent': bool}
+             'hazards': bool, 'opponent': bool, 'camera_rate': float, 'camera_width': int,
+             'camera_height': int, 'sensors': str, 'instruction': str}   # str: kept as written (also empty)
     declared = [DeclareLaunchArgument(name, default_value=default, description=text)
                 for name, (default, text) in args.items()]
     params = {name: (ParameterValue(LaunchConfiguration(name), value_type=types[name])
