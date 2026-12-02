@@ -1,0 +1,32 @@
+# The navigation stack's parameters for the Unity game's boat, where they
+# differ from the MuJoCo-tuned defaults in each package's parameters.yaml.
+# scripts/closed_loop.py --sim unity and launch_graph.py sim:=unity apply them
+# (a ROS parameter file: launch layers it over each package's parameters.yaml).
+# Keep each value the type its parameters.yaml gives it (5 is an integer, 5.0 a
+# float): ROS ignores an override of another type.
+#
+# The Unity boat has a 6.5 m hull (MuJoCo's: 2.5 m) and turns at 10-15 deg/s
+# in a tack or jibe (MuJoCo's: ~60), so it needs more room: with the defaults it
+# circles 5 m waypoints it cannot turn tightly enough to hit, and grounds on
+# planned legs that run 3 m off the shore. Its yaw is also more strongly damped,
+# and with weather helm the LQR (no integral term) settles a few degrees off the
+# commanded heading: a tack or jibe that waits for 2 degrees never ends, and
+# the follower ignores every new route meanwhile.
+
+graph_route_planner_node:
+  ros__parameters:
+    dist_threshold: 12        # = route_follower's
+    margin: 8.0               # shore clearance: half the hull plus the turn's sweep
+
+route_follower_node:
+  ros__parameters:
+    dist_threshold: 12
+    hull_clearance: 4.5       # half the 6.5 m hull plus a buffer
+    turn_rate: 15.0           # deg/s, measured in Unity tacks and jibes
+    turn_settle: 3.0
+    turn_buffer: 3.0
+    heading_tolerance: 6      # deg: when a tack or jibe counts as done
+
+controller_node:
+  ros__parameters:
+    lqr_heading_error_weight: 4.0   # stiffer heading hold against the boat's yaw damping

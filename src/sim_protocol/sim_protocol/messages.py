@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapte
 
 __all__ = [
     "PROTOCOL_VERSION", "Action", "ApparentWind", "BoatSpec", "BoatState", "Buoy", "Event", "RaceState",
-    "BoatLimits", "LoadedBoat", "StartPose", "Vector", "Wind",
+    "BoatLimits", "LandGrid", "LoadedBoat", "StartPose", "Vector", "Wind",
     "Hello", "Load", "Reset", "Act", "Step", "Observe", "Render", "ClientMessage",
     "SimHello", "Loaded", "Ok", "Observation", "EventMessage", "Image", "Error", "SimMessage",
     "CLIENT_MESSAGE", "SIM_MESSAGE", "parse_client", "parse_sim", "version_compatible",
@@ -222,6 +222,24 @@ class SimHello(_Model):
     max_boats: int = Field(ge=1)
 
 
+class LandGrid(_Model):
+    """Where the boat cannot sail, as a grid round the course (`loaded.land`).
+
+    Cell (row i, column j) covers east [east + j*cell, east + (j+1)*cell] and
+    north [north + i*cell, north + (i+1)*cell]; `mask[i][j]` is "1" where the
+    water at the cell's centre is shallower than `depth` (land included), "0"
+    where it is deeper. Rows run south to north. Outside the grid: unknown.
+    `sim_protocol.land` turns it into polygons.
+    """
+    east: float                           # m, west edge of the grid
+    north: float                          # m, south edge of the grid
+    cell: float = Field(gt=0)             # m per cell
+    cols: int = Field(ge=1)
+    rows: int = Field(ge=1)
+    depth: float                          # m, shallower than this is marked
+    mask: list[str]                       # rows strings of cols characters, "0" or "1"
+
+
 class Loaded(_Model):
     type: Literal["loaded"] = "loaded"
     re: int
@@ -231,6 +249,7 @@ class Loaded(_Model):
     course: dict[str, Any] | None         # as in the scenario file (scenarios/README.md); marks: those the sequence uses
     start_time: float | None              # s after reset of the start gun
     buoys: list[Buoy]                     # every other buoy in the world (obstacles), may be empty
+    land: LandGrid | None = None          # land and shallows round the course; None if not sent
 
 
 class Ok(_Model):

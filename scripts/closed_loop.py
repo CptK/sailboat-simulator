@@ -27,6 +27,14 @@ node is replaced, by a few lines that do what it does each tick: step physics,
 publish /sense/boat_info, /sense/wind and /sense/collision, and apply
 /control/rudder and /control/sail.
 
+With ``--sim unity`` the physics is a protocol simulator instead of MuJoCo
+(docs/sim_protocol.md; the Unity game's headless server, or any other), stepped
+in lockstep through sim_bridge.ProtocolPhysics: waves, gusts, shifts and
+heel come from there, the nodes are the same.
+
+    python3 scripts/closed_loop.py unity_sprint --sim unity
+    python3 scripts/closed_loop.py unity_sprint --sim unity --wind 0 14 --wave-height 1.5 --opponent
+
 Same scenario and options in, same run out. What it does not model: message
 latency and planning time (a route is delivered the instant it is planned,
 while the live planner blocks for ~0.1-0.6 s per leg as the boat sails on).
@@ -50,7 +58,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 # The working tree, not the colcon install, so local edits are what runs.
-for _pkg in ("simulation", "controller", "route_follower", "graph_route_planner"):
+for _pkg in ("simulation", "controller", "route_follower", "graph_route_planner", "sim_bridge", "sim_protocol"):
     sys.path.insert(0, str(REPO / "src" / _pkg))
 sys.path.insert(0, str(REPO / "scripts"))
 
@@ -75,6 +83,8 @@ from simulation.sailboat_simulation import SailboatSimulation  # noqa: E402
 SIM_PUBLISH_RATE = 60.0
 #: How often the trace records the boat's state.
 TRACE_RATE = 10.0
+#: The stack's parameters for the Unity boat (--sim unity).
+UNITY_PROFILE = REPO / "src" / "sim_bridge" / "resource" / "unity_profile.yaml"
 #: Simulated time all node clocks start at. Arbitrary, but fixed.
 EPOCH = _datetime(2000, 1, 1)
 
@@ -181,6 +191,7 @@ class Result:
     routes: list[tuple[float, list[tuple[float, float]]]]
     log: list[LogLine]
     final_state: tuple[float, float, float]        # east, north, heading
+    race: dict | None = None                       # protocol simulators: the race as the simulator judged it
 
     def summary(self) -> str:
         lines = [
@@ -198,6 +209,15 @@ class Result:
             lines.append(f"    t={t:7.1f} s  {reason}")
         e, n, h = self.final_state
         lines.append(f"  final position ({e:.2f}, {n:.2f}), heading {h:.1f}°")
+        if self.race is not None:
+            r = self.race
+            lines.append("  race (as the simulator judged it): "
+                         + (f"finished at {r['finish']:.1f} s race clock" if r["finished"]
+                            else f"not finished, next element {r['next']}")
+                         + f", over early {r['ocs_count']}x, mark touches {r['mark_touches']}, "
+                           f"collisions {r['collisions']}")
+            for boat, t in r.get("others", {}).items():
+                lines.append(f"    {boat}: " + (f"finished at {t:.1f} s" if t is not None else "not finished"))
         return "\n".join(lines)
 
 
@@ -224,12 +244,21 @@ class ClosedLoop:
         follower_overrides: route_follower parameters to change, e.g.
             {"map_path": ""} to sail without the land check.
         planner_overrides: graph_route_planner parameters to change.
+        controller_overrides: controller parameters to change.
+        physics: The boat's physics, instead of MuJoCo: an object with
+            SailboatSimulation's step / get_status / in_collision / set_rudder /
+            set_sail_angle and a `timestep` (sim_bridge.ProtocolPhysics).
+            `start` and `heading` are then the simulator's business.
+        mission_at: Simulated second at which the mission is sent (default 0:
+            at once). A race waits for its gun, as the stack has no start logic.
     """
 
     def __init__(self, scenario: Scenario, start: tuple[float, float] | None = None,
                  heading: float | None = None, skip_via: int = 0, echo: bool = False,
                  follower_overrides: dict | None = None,
-                 planner_overrides: dict | None = None):
+                 planner_overrides: dict | None = None,
+                 physics=None, mission_at: float = 0.0,
+                 controller_overrides: dict | None = None):
         self.scenario = scenario
         self.clock = SimClock()
         self.bus = Bus()
@@ -242,16 +271,21 @@ class ClosedLoop:
         land = land_from_water(self.map.water, half)
         self._shore = self.map.water.boundary
 
-        boat = start or scenario.boat
-        buoys = [(b.east, b.north, *b.rgb) for b in scenario.buoys]
-        self.sim = SailboatSimulation(
-            buoys=buoys, include_course_line=True,
-            wind_direction_deg=scenario.wind_direction, wind_speed=scenario.wind_speed,
-            obstacles=land, world_half_size=half,
-        )
-        self.sim.set_boat_position(*boat)
-        if heading is not None:
-            self.sim.data.qpos[self.sim.qadr_yaw] = math.radians(90.0 - heading)
+        if physics is not None:
+            if start is not None or heading is not None:
+                raise ValueError("start and heading are set by the scenario in a protocol simulator")
+            self.sim = physics
+        else:
+            boat = start or scenario.boat
+            buoys = [(b.east, b.north, *b.rgb) for b in scenario.buoys]
+            self.sim = SailboatSimulation(
+                buoys=buoys, include_course_line=True,
+                wind_direction_deg=scenario.wind_direction, wind_speed=scenario.wind_speed,
+                obstacles=land, world_half_size=half,
+            )
+            self.sim.set_boat_position(*boat)
+            if heading is not None:
+                self.sim.data.qpos[self.sim.qadr_yaw] = math.radians(90.0 - heading)
 
         # Node modules read the simulated clock.
         clocked = _clocked_datetime(self.clock)
@@ -279,7 +313,7 @@ class ClosedLoop:
                     "route_follower", "route_follower_node",
                     {"map_path": scenario.map, **(follower_overrides or {})})),
                 controller_module.ControllerNode(parameter_overrides=_parameters(
-                    "controller", "controller_node")),
+                    "controller", "controller_node", controller_overrides)),
             ]
         finally:
             Node.get_logger = original_get_logger
@@ -300,9 +334,12 @@ class ClosedLoop:
         # What run_simulation_graph.py sends: the wind, then the mission.
         self.bus.publish("/env/wind", Wind(angle=float(scenario.wind_direction),
                                            speed=float(scenario.wind_speed)))
-        mission = Route(waypoints=[Location(east=float(e), north=float(n))
-                                   for e, n in scenario.waypoints[skip_via:]])
-        self.bus.publish("/planning/mission", mission)
+        self._mission = Route(waypoints=[Location(east=float(e), north=float(n))
+                                         for e, n in scenario.waypoints[skip_via:]])
+        self.mission_at = mission_at
+        if mission_at <= 0:
+            self.bus.publish("/planning/mission", self._mission)
+            self._mission = None
         self._publish_sensors()
         self.bus.drain()
 
@@ -364,7 +401,7 @@ class ClosedLoop:
 
     def run(self, max_time: float = 900.0, stop_on_completion: bool = True) -> Result:
         """Sail until the route is completed or max_time simulated seconds pass."""
-        dt = self.sim.model.opt.timestep
+        dt = getattr(self.sim, "timestep", None) or self.sim.model.opt.timestep
         sensor_period = 1.0 / SIM_PUBLISH_RATE
         next_sensor = sensor_period
         trace_period = 1.0 / TRACE_RATE
@@ -391,16 +428,29 @@ class ClosedLoop:
                         groundings.append((self.clock.t, s["x"], s["y"]))
                 was_colliding = colliding
 
+                if self._mission is not None and self.clock.t + 1e-9 >= self.mission_at:
+                    self.bus.publish("/planning/mission", self._mission)
+                    self._mission = None
+                    self.bus.drain()
+
                 if self.clock.t + 1e-9 >= next_sensor:
-                    next_sensor += sensor_period
+                    # at most once a step: a protocol simulator's step can be longer than the period
+                    next_sensor = max(next_sensor + sensor_period, self.clock.t)
                     self._publish_sensors()
                     self.bus.drain()
 
-                for timer in sorted(self.timers, key=lambda tm: (tm.next_fire, tm.order)):
-                    if self.clock.t + 1e-9 >= timer.next_fire:
-                        timer.next_fire += timer.period
-                        timer.callback()
-                        self.bus.drain()
+                # Every timer fires as often as its period says, also when a
+                # step is longer than the period (a protocol simulator's): the
+                # controller then runs several times on the same sensor data,
+                # as it does live between two /sense messages.
+                while True:
+                    due = [tm for tm in self.timers if self.clock.t + 1e-9 >= tm.next_fire]
+                    if not due:
+                        break
+                    timer = min(due, key=lambda tm: (tm.next_fire, tm.order))
+                    timer.next_fire += timer.period
+                    timer.callback()
+                    self.bus.drain()
 
                 if self.clock.t + 1e-9 >= next_trace:
                     next_trace += trace_period
@@ -426,13 +476,37 @@ class ClosedLoop:
             time_aground=time_aground, groundings=groundings, min_land_distance=min_land,
             replans=replans, trace=trace, routes=self.routes, log=self.log,
             final_state=(s["x"], s["y"], s["heading"]),
+            race=self._race_result(),
         )
+
+    def _race_result(self) -> dict | None:
+        """The race as a protocol simulator judged it: None for MuJoCo, or a scenario without a course."""
+        observation = getattr(self.sim, "observation", None)
+        if observation is None or observation.race_clock is None:
+            return None
+        me = self.sim.boat
+        state = observation.boats[me].race
+        events = [e for e in self.sim.events if e.boat == me]
+        finish = state.passed[-1] if state.finished else None
+        others = {}
+        for boat, other in observation.boats.items():
+            if boat != me and other.race is not None:
+                others[boat] = other.race.passed[-1] if other.race.finished else None
+        return {
+            "finished": state.finished, "finish": finish, "next": state.next,
+            "passed": state.passed, "mark_touches": state.mark_touches,
+            "ocs_count": sum(e.kind == "ocs" for e in events),
+            "collisions": sum(e.kind == "collision" for e in events),
+            "others": others,
+        }
 
     def close(self) -> None:
         """Release the nodes and restore the node modules' datetime."""
         for module, original in self._patched:
             module.datetime = original
         self._patched = []
+        if hasattr(self.sim, "close"):
+            self.sim.close()
         for node in self.nodes:
             Node.destroy_node(node)   # not ControllerNode's: it saves a plot
         self.nodes = []
@@ -520,6 +594,32 @@ def plot(result: Result, sail_map, path: str, scenario: Scenario,
     plt.close(fig)
 
 
+VIDEO_FPS = 25
+
+
+def record_frames(physics, camera: str, size: str, speedup: float) -> list:
+    """Render the boat's camera every speedup / VIDEO_FPS simulated seconds while physics steps.
+
+    Rendering never advances time, so the run is the same with or without it.
+    """
+    width, height = (int(v) for v in size.lower().split("x"))
+    period = speedup / VIDEO_FPS
+    frames: list = []
+    step = physics.step
+    next_frame = [physics.time]
+
+    def step_and_render():
+        observation = step()
+        if physics.time + 1e-9 >= next_frame[0]:
+            next_frame[0] += period
+            from sim_protocol import image_array
+            frames.append(image_array(physics.client.render(physics.boat, camera, width, height, "jpeg")))
+        return observation
+
+    physics.step = step_and_render
+    return frames
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -542,6 +642,38 @@ def main() -> int:
                              "e.g. --set map_path= to disable the land check")
     parser.add_argument("--set-planner", action="append", default=[], metavar="NAME=VALUE",
                         help="override a graph_route_planner parameter (YAML value), repeatable")
+    parser.add_argument("--set-controller", action="append", default=[], metavar="NAME=VALUE",
+                        help="override a controller parameter (YAML value), repeatable")
+    parser.add_argument("--wind", type=float, nargs=2, metavar=("DIRECTION", "SPEED"),
+                        help="override the scenario's wind: degrees it blows from, m/s")
+    proto = parser.add_argument_group("protocol simulator (--sim unity)")
+    proto.add_argument("--sim", choices=("mujoco", "unity"), default="mujoco",
+                       help="the physics: MuJoCo in-process (default), or a protocol simulator "
+                            "at --url (the Unity server, or any other)")
+    proto.add_argument("--url", default="ws://127.0.0.1:8765", help="the simulator's WebSocket")
+    proto.add_argument("--sim-step", type=float, default=0.04,
+                       help="simulated seconds per lockstep step, a multiple of the tick (default 0.04)")
+    proto.add_argument("--seed", type=int, default=0, help="weather seed (gusts, shifts, waves)")
+    proto.add_argument("--wave-height", type=float, help="load option wave_height, metres")
+    proto.add_argument("--hazards", action="store_true",
+                       help="leave the simulator's hazards on (barrels, whales, ...); off by default")
+    proto.add_argument("--opponent", action="store_true",
+                       help="add the simulator's own bot (controller builtin) as a second boat, "
+                            "sailing through ours (boat collisions off)")
+    proto.add_argument("--profile", default=str(UNITY_PROFILE),
+                       help="planner / follower parameters for the simulator's boat (default "
+                            "src/sim_bridge/resource/unity_profile.yaml); 'none' keeps the "
+                            "MuJoCo-tuned defaults. --set and --set-planner override it")
+    proto.add_argument("--video", metavar="MP4",
+                       help="render the simulator's camera during the run into this video "
+                            "(the server must run with graphics, i.e. without -nographics)")
+    proto.add_argument("--camera", default="chase", choices=("chase", "onboard", "chart"),
+                       help="camera for --video (default chase)")
+    proto.add_argument("--video-size", default="960x540", help="WIDTHxHEIGHT for --video")
+    proto.add_argument("--video-speedup", type=float, default=4.0,
+                       help="simulated seconds per second of video (default 4)")
+    proto.add_argument("--wind-source", choices=("boat", "mean"), default="boat",
+                       help="/sense/wind: the wind at the boat (default) or the scenario's mean wind")
     args = parser.parse_args()
 
     def parse(items):
@@ -553,16 +685,50 @@ def main() -> int:
 
     overrides = parse(args.set)
     planner_overrides = parse(args.set_planner)
+    controller_overrides = parse(args.set_controller)
+    if args.sim == "unity" and args.profile != "none":
+        profile = yaml.safe_load(Path(args.profile).read_text())
+        section = lambda node: (profile.get(node) or {}).get("ros__parameters", {})  # noqa: E731
+        overrides = {**section("route_follower_node"), **overrides}
+        planner_overrides = {**section("graph_route_planner_node"), **planner_overrides}
+        controller_overrides = {**section("controller_node"), **controller_overrides}
 
 
     scenario = load_scenario(args.scenario)
+    if args.wind:
+        scenario.wind_direction, scenario.wind_speed = args.wind[0] % 360.0, args.wind[1]
+    physics, mission_at = None, 0.0
+    if args.sim == "unity":
+        from scenario import read_scenario_data
+        from sim_bridge.physics import ProtocolPhysics, opponent_start
+        data = read_scenario_data(scenario.path)
+        data["wind"] = {"direction": scenario.wind_direction, "speed": scenario.wind_speed}
+        options = {"hazards": args.hazards}
+        if args.wave_height is not None:
+            options["wave_height"] = args.wave_height
+        if args.opponent:
+            options["boat_collisions"] = False   # each boat's time is its own
+        physics = ProtocolPhysics(
+            data, url=args.url, step=args.sim_step, seed=args.seed, options=options,
+            others=[opponent_start(scenario)] if args.opponent else None,
+            wind_source=args.wind_source)
+        # No start logic in the stack yet: hold the mission until the gun.
+        mission_at = physics.start_time or 0.0
+        if args.video:
+            frames = record_frames(physics, args.camera, args.video_size, args.video_speedup)
     loop = ClosedLoop(scenario, start=tuple(args.start) if args.start else None,
                       heading=args.heading, skip_via=args.skip_via, echo=args.echo,
-                      follower_overrides=overrides, planner_overrides=planner_overrides)
+                      follower_overrides=overrides, planner_overrides=planner_overrides,
+                      physics=physics, mission_at=mission_at,
+                      controller_overrides=controller_overrides)
     sail_map = loop.map
     result = loop.run(max_time=args.max_time)
     print(result.summary())
 
+    if args.sim == "unity" and args.video:
+        import imageio.v2 as imageio
+        imageio.mimwrite(args.video, frames, fps=VIDEO_FPS, macro_block_size=8)
+        print(f"video: {len(frames)} frames, {args.video_speedup:g}x, {args.video}")
     if args.trace:
         write_trace(result, args.trace)
     if args.log:

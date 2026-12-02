@@ -15,6 +15,14 @@ role, and graph_route_planner replaces its planning role. The simulation and
 controller are the same as in launch.py.
 
 Launch arguments:
+    sim           "mujoco" (default): the MuJoCo simulation node. "unity": a
+                  simulator behind the simulator protocol (docs/sim_protocol.md),
+                  the Unity game's server or any other, through sim_bridge_node;
+                  it needs scenario, and map must be the scenario's map.
+    scenario      sim unity: the scenario file the simulator loads; the bridge
+                  sends its wind and waypoints (at the start gun, if it has a
+                  course). unity_url, unity_step, seed, wave_height, hazards and
+                  opponent are passed to sim_bridge.launch.py.
     map           A map name from maps/catalog.yaml (e.g. landgraben, kornaten),
                   a KML file in maps/, or a path. Default openwater.
     grid_spacing  The planner's tacking-grid spacing in metres. Default 10.0,
@@ -55,7 +63,8 @@ map_path.
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -107,6 +116,43 @@ def generate_launch_description():
     )
     map_path = LaunchConfiguration('map')
 
+    sim_arg = DeclareLaunchArgument(
+        'sim', default_value='mujoco', description='mujoco, or unity (any protocol simulator)')
+    bridge_args = {
+        'scenario': '', 'unity_url': 'ws://127.0.0.1:8765', 'unity_step': '0.04', 'seed': '0',
+        'wave_height': '-1.0', 'hazards': 'false', 'opponent': 'false',
+    }
+    bridge_arg_decls = [DeclareLaunchArgument(name, default_value=default)
+                        for name, default in bridge_args.items()]
+    is_unity = PythonExpression(["'", LaunchConfiguration('sim'), "' == 'unity'"])
+
+    # The boat's parameters over each package's own: Unity's boat is bigger and
+    # turns slower (src/sim_bridge/resource/unity_profile.yaml); for MuJoCo each
+    # package's parameters.yaml again, i.e. nothing changes.
+    unity_profile = PathJoinSubstitution([FindPackageShare('sim_bridge'), 'resource', 'unity_profile.yaml'])
+
+    def profile_for(package):
+        own = PathJoinSubstitution([FindPackageShare(package), 'resource', 'parameters.yaml'])
+        return PythonExpression(["'", unity_profile, "' if '", LaunchConfiguration('sim'),
+                                 "' == 'unity' else '", own, "'"])
+
+    bridge_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([FindPackageShare('sim_bridge'), 'launch', 'sim_bridge.launch.py'])
+        ),
+        launch_arguments={
+            'scenario': LaunchConfiguration('scenario'),
+            'url': LaunchConfiguration('unity_url'),
+            'step': LaunchConfiguration('unity_step'),
+            'realtime_factor': LaunchConfiguration('realtime_factor'),
+            'seed': LaunchConfiguration('seed'),
+            'wave_height': LaunchConfiguration('wave_height'),
+            'hazards': LaunchConfiguration('hazards'),
+            'opponent': LaunchConfiguration('opponent'),
+        }.items(),
+        condition=IfCondition(is_unity),
+    )
+
     simulation_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
@@ -125,6 +171,7 @@ def generate_launch_description():
             'recording_output': LaunchConfiguration('recording_output'),
             'video_output': LaunchConfiguration('video_output'),
         }.items(),
+        condition=UnlessCondition(is_unity),
     )
     controller_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -134,7 +181,7 @@ def generate_launch_description():
                 'controller.launch.py',
             ])
         ),
-        launch_arguments={'use_sim_time': 'true'}.items(),
+        launch_arguments={'use_sim_time': 'true', 'profile': profile_for('controller')}.items(),
     )
     route_follower_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -145,7 +192,8 @@ def generate_launch_description():
             ])
         ),
         # The follower keeps clear of the same land the planner routes around.
-        launch_arguments={'map_path': map_path, 'use_sim_time': 'true'}.items(),
+        launch_arguments={'map_path': map_path, 'use_sim_time': 'true',
+                          'profile': profile_for('route_follower')}.items(),
     )
 
     graph_parameters_file = PathJoinSubstitution([
@@ -161,6 +209,7 @@ def generate_launch_description():
         output='screen',
         parameters=[
             graph_parameters_file,
+            profile_for('graph_route_planner'),
             {
                 # The same map the simulation draws.
                 'map_path': map_path,
@@ -177,6 +226,8 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        sim_arg,
+        *bridge_arg_decls,
         map_arg,
         grid_spacing_arg,
         max_leg_arg,
@@ -186,6 +237,7 @@ def generate_launch_description():
         recording_output_arg,
         video_output_arg,
         simulation_launch,
+        bridge_launch,
         controller_launch,
         route_follower_launch,
         graph_route_planner_node,

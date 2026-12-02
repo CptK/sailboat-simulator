@@ -535,4 +535,44 @@ def load_map(spec: str | Path, maps_dir: str | Path | None = None) -> SailMap:
     """
     path, opts = resolve_map(spec, maps_dir)
     catalog_name = str(spec) if not Path(str(spec)).suffix else None
+    if path.suffix.lower() in (".geojson", ".json"):
+        return load_geojson(path, name=catalog_name)
     return load_kml(path, name=catalog_name, **opts)
+
+
+def load_geojson(path: str | Path, name: str | None = None) -> SailMap:
+    """Load a map drawn in local metres: a GeoJSON FeatureCollection, as sim_protocol.land writes it.
+
+    Coordinates are (east, north) metres in the frame the scenarios use, not
+    lon/lat; each feature's ``properties.kind`` is ``"water"`` or ``"land"``.
+    The water is the union of the water features minus every land feature.
+    This is how maps exported from another simulator (Unity's, via the
+    protocol's ``loaded.land``) reach the planner.
+    """
+    import json
+
+    from shapely.geometry import shape
+
+    path = Path(path)
+    data = json.loads(path.read_text())
+    features: list[Feature] = []
+    water_parts, land_parts = [], []
+    for k, item in enumerate(data.get("features", [])):
+        props = item.get("properties") or {}
+        kind = props.get("kind", "water")
+        if kind not in ("water", "land"):
+            raise ValueError(f"{path}: feature {k}: kind must be water or land, not {kind!r}")
+        geom = shape(item["geometry"])
+        for poly in polygons_of(geom):
+            features.append(Feature(props.get("name", f"{kind} {k}"), poly, 0 if kind == "water" else 1))
+            (water_parts if kind == "water" else land_parts).append(poly)
+    if not water_parts:
+        raise ValueError(f"{path}: no water feature")
+    water = unary_union(water_parts)
+    if land_parts:
+        water = water.difference(unary_union(land_parts))
+    return SailMap(
+        name=name or (data.get("properties") or {}).get("name") or path.stem,
+        water=MultiPolygon(polygons_of(water)),
+        features=features,
+    )

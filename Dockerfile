@@ -40,6 +40,9 @@ USER root
 RUN apt-get update && \
     rosdep install --from-paths src maps --ignore-src -r -y && \
     rm -rf /var/lib/apt/lists/*
+# scripts/unity_live.sh mounts a checkout at /ws and builds it into Docker
+# volumes at /ws/build, /ws/install, /ws/log: created here, so they belong to sailor
+RUN mkdir -p /ws/build /ws/install /ws/log && chown -R sailor:sailor /ws
 USER sailor
 WORKDIR /home/sailor/sailboat_simulator
 

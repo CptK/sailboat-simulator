@@ -9,7 +9,8 @@ the course format it carries is in [`scenarios/README.md`](../scenarios/README.m
 
 The messages are also Python models: [`src/sim_protocol`](../src/sim_protocol)
 (pydantic). Every JSON example on this page is checked against them by
-`pytest src/sim_protocol/test`.
+`pytest src/sim_protocol/test`. The same package holds the Python client and a
+Gymnasium environment ([its README](../src/sim_protocol/README.md)).
 
 Changes from 0.1: `hello.protocol` is required; `load` takes an optional
 `name`; `loaded` lists the `buoys` that are not course marks, and
@@ -116,7 +117,7 @@ Fields marked *opt* may be left out; their default is given.
 |---|---|---|
 | `scenario` | string or object | a scenario name the simulator knows, or a whole scenario inline: the scenario YAML as JSON (`map`, `boat`, `wind`, `waypoints`, `course`, ...) |
 | `name` | string, *opt* | the name of an inline scenario, echoed in `loaded.scenario` (default `"inline"`; a scenario file has no name field, its name is its file name); ignored when `scenario` is a name |
-| `seed` | integer, *opt* 0 | seeds the weather: wind (gusts, shifts) and waves; see [Seeds](#seeds) |
+| `seed` | integer, *opt* 0 | 0 ≤ seed < 2³¹; seeds the weather: wind (gusts, shifts) and waves; see [Seeds](#seeds) |
 | `boats` | list, *opt* one boat `"boat"` at the scenario's start | the boats in the session, see below |
 | `options` | object, *opt* `{}` | simulator settings, see below |
 
@@ -160,7 +161,7 @@ Standard `options`; a simulator answers `unsupported` for one it does not know:
 - MuJoCo has no randomness today (constant wind, flat water), so `seed`
   changes nothing there.
 
-**`reset`**: `seed` *opt* (default: keep the current one). Puts every boat at
+**`reset`**: `seed` *opt* (0 ≤ seed < 2³¹; default: keep the current one). Puts every boat at
 its start, clears the race, sets the time to 0. Answered with `observe`.
 
 **`act`**: `boats`, an object from boat id to `{rudder, sail}` (degrees, see
@@ -170,8 +171,9 @@ sail 45. Answered with `ok`.
 
 **`step`** (lockstep only): `seconds` (> 0) to advance, and *opt* `boats` as
 in `act`, applied first. The simulator advances by the whole number of ticks
-nearest to `seconds` (at least one) and answers with `observe`; its `time`
-shows how far it went.
+nearest to `seconds` (at least one; exactly halfway between two rounds up) and
+answers with `observe`; its `time` shows how far it went. Use whole multiples
+of `hello.tick` to step exactly what you ask for.
 
 **`observe`**: no fields. Answered with `observe`.
 
@@ -198,7 +200,8 @@ Answered with `render`. Rendering never advances time.
 **`loaded`**: `scenario` (its name: the name it was loaded by, `load.name`,
 or `"inline"`), `map`, `boats` (in order, below), `course` (the course as in
 the scenario, `null` if it has none), `start_time` (seconds after reset of the
-start gun, `null` without a course), `buoys` (below).
+start gun, `null` without a course), `buoys` (below), `land` (below; absent
+or `null` when the simulator does not send it).
 
 `course.marks` lists exactly the marks the sequence uses. A mark that no
 element uses is not placed in the world; to have a buoy there, make it one of
@@ -210,6 +213,27 @@ are obstacles for a planner. Each is in the scenario format's buoy form
 (`east`, `north`, `color`: a colour name or `[r, g, b]`) plus `radius`, the
 metres from (`east`, `north`) that the buoy reaches (its collision radius at the
 waterline). An empty list when there are none.
+
+`land` is where a boat cannot sail, as a grid round the course, so a bot or
+planner can route round islands it has no map of. Cell (row `i`, column `j`)
+covers east `east + j·cell` to `east + (j+1)·cell` and north `north + i·cell`
+to `north + (i+1)·cell`; rows run south to north. `mask` is `rows` strings of
+`cols` characters each: `"1"` where the water at the cell's centre is
+shallower than `depth` metres (land included), `"0"` where it is deeper.
+Outside the grid: unknown. Unity sends it for every map (4 m cells, 200 m
+round the course, `depth` 3, the shallows its own bot avoids in flat water);
+MuJoCo's maps are this repository's, so it need not.
+`sim_protocol.land` turns the grid into lookups and polygons, and
+`scripts/export_unity_maps.py` into map files the planner loads
+(maps/unity_*.geojson).
+
+| Field | Type | |
+|---|---|---|
+| `east`, `north` | m | the grid's south-west corner |
+| `cell` | m | side of a cell |
+| `cols`, `rows` | integer | the grid's size |
+| `depth` | m | shallower than this is marked |
+| `mask` | list of strings | `rows` strings of `cols` characters, `"0"` or `"1"`, south row first |
 
 Each boat in `loaded`: `id`, `controller`, `profile` (the physics profile it
 sails with, e.g. `"realistic"`, `"arcade"`), and `limits`, what the boat can
@@ -395,7 +419,9 @@ simulator ←. With MuJoCo the same session would load a scenario file such as
                          {"round": "m2", "side": "port"},
                          {"round": "m3", "side": "starboard"},
                          {"finish": ["finish-boat", "finish-pin"], "via": [[132, -224], [108, -268]]}]},
- "buoys": []}
+ "buoys": [],
+ "land": {"east": -248, "north": -540, "cell": 4, "cols": 159, "rows": 193, "depth": 3,
+          "mask": ["000000…", "…"]}}
 ```
 →
 ```json
@@ -574,6 +600,7 @@ listed.
 | `aground` | `/sense/collision` | keel or hull on the seabed |
 | `capsized` | — (false) | `capsized` |
 | `race.next`, `ocs`, `finished`, `passed` | — (race logic in the stack: roadmap step 6) | `RaceEntrant.NextWaypoint` (course length once `Finished`), `Ocs`, `Finished`, `PassTimes` |
+| `loaded.land` | the map (`map_path`): `maps/unity_<map>.geojson`, exported by `scripts/export_unity_maps.py` | `IslandManager.GetWaterDepth` at each cell's centre |
 | `loaded.buoys` | — | `RaceMapDefinition.marks` the course does not use (channel buoys, danger marks) and the scenario's `buoys`, spawned as `FloatingMark`s |
 | `race_clock` | — | `RaceManager.RaceClock` |
 | `time` | the simulated `/clock` | `EnvironmentManager.SimTime` |
@@ -582,8 +609,13 @@ listed.
 | `load.options.boat_collisions` | — (one boat) | `GameBootstrap.SetBoatCollisions` |
 | `controller: "builtin"` / `"human"` | — | `CourseAutopilot` / the keyboard's `IBoatControlSource` |
 
-The ROS adapter in lockstep owns the simulated clock (`publish_clock`), as
-`scripts/closed_loop.py` does in-process today.
+The ROS adapter is `src/sim_bridge`: `sim_bridge_node` takes the place of
+`simulation_node` (`launch_graph.py sim:=unity scenario:=…`), steps the
+simulator in lockstep and owns the simulated clock (`/clock`), paced at
+`realtime_factor`; `scripts/closed_loop.py --sim unity` runs the same nodes
+in-process through `sim_bridge.physics.ProtocolPhysics`, deterministically.
+`loaded.land` reaches the planner as a map file (`maps/unity_<map>.geojson`,
+catalog name = the simulator's map name).
 
 ## Open questions
 

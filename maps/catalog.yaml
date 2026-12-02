@@ -52,3 +52,15 @@ zirje_kaprije:
   scale: 0.0333333
   simplify: 0.5
   min_area: 2.77778
+
+# --- exported from the Unity simulator (scripts/export_unity_maps.py) ---
+
+archipelago:
+  file: unity_archipelago.geojson
+  description: Unity's archipelago map, 1260 x 1520 m round its course (land and water under 3 m deep)
+
+sprint:
+  file: unity_sprint.geojson
+  description: Unity's sprint map, 636 x 772 m round its course (land and water under 3 m deep)
+
+# --- end of exported maps ---

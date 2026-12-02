@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sim-protocol"
+version = "0.2.0"          # follows the protocol version it speaks (docs/sim_protocol.md)
+description = "Python client and Gymnasium environment for the sailboat simulator protocol (no ROS needed)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2",
+    "websockets>=13",      # websockets.sync
+    "pyyaml",
+    "numpy",
+]
+
+[project.optional-dependencies]
+images = ["pillow"]                        # decode render images
+gym = ["gymnasium>=1.0", "pillow"]         # SailEnv (camera observations need pillow)
+maps = ["shapely"]                         # check positions on this repository's maps
+test = ["pytest", "gymnasium>=1.0", "pillow", "shapely"]
+
+[tool.setuptools]
+packages = ["sim_protocol"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+markers = ["unity: needs a running simulator server (skipped when none is reachable)"]

@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sim_bridge</name>
+  <version>0.2.0</version>
+  <description>A simulator behind the simulator protocol (docs/sim_protocol.md), such as the Unity game, in place of simulation_node</description>
+  <maintainer email="marcus.kornmann@sailingteam.tu-darmstadt.de">Marcus Kornmann</maintainer>
+  <license>Apache-2.0</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>boat_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <!-- /clock: the bridge owns the ROS clock -->
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
+  <!-- The protocol client, src/sim_protocol, is a pip package (requirements.txt), not a ROS one. -->
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

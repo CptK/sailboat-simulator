@@ -5,9 +5,12 @@ pytest
 stable_baselines3
 imageio[ffmpeg]
 pydantic
+pyyaml
 websockets
 shapely
 scipy
 matplotlib
 tqdm
 anthropic
+# The simulator protocol client (src/sim_protocol, not a ROS package): sim_bridge and the scripts use it
+-e ./src/sim_protocol

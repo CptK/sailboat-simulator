@@ -1,0 +1,37 @@
+description: >
+  Unity's Archipelago triangle: start northwards, m1 and m2 to port, gate
+  south through the west channel, finish back through the start line. The
+  waypoints are course_waypoints(course, via=False): the planner has the map,
+  so it finds its own way round the islands; for the stack until it reads
+  courses.
+map: archipelago
+boat: {east: 0, north: -110}
+wind: {direction: 0, speed: 6}
+waypoints:
+  - [0, 0]
+  - [0, 15]
+  - [12.8, 821.4]
+  - [-584.3, 505.9]
+  - [0, -320]
+  - [8.5, -332.4]
+  - [0, 0]
+  - [0, 15]
+planner:
+  grid_spacing: 20
+video:
+  speedup: 4
+  fps: 30
+course:
+  marks:
+    pin: [-70, 0]
+    committee: [70, 0]
+    m1: [0, 800]
+    m2: [-560, 500]
+    gate-w: [-45, -320]
+    gate-e: [45, -320]
+  sequence:
+    - {start: [pin, committee], time: 60}
+    - {round: m1, side: port}
+    - {round: m2, side: port}
+    - {gate: [gate-w, gate-e], via: [[-590, 300], [-530, 40]]}
+    - {finish: [pin, committee]}

@@ -22,7 +22,8 @@ python scripts/run_simulation_graph.py --list           # what is there
 python scripts/render_maps.py landgraben --scenarios    # see the course on its map
 ```
 
-The format, with every field (see `scripts/scenario.py` for details):
+The format, with every field (see [`sim_protocol/scenario.py`](../src/sim_protocol/sim_protocol/scenario.py)
+for details; `scripts/scenario.py` re-exports it, and the Python client runs the same checks):
 
 ```yaml
 description: A lap around the island.          # optional, free text

@@ -23,12 +23,17 @@ def generate_launch_description():
     # tick in simulated time.
     use_sim_time_arg = DeclareLaunchArgument('use_sim_time', default_value='false')
 
+    # A parameter file for the simulated boat, over parameters.yaml (launch_graph.py
+    # sim:=unity passes src/sim_bridge/resource/unity_profile.yaml). The default
+    # is parameters.yaml itself: nothing changes.
+    profile_arg = DeclareLaunchArgument('profile', default_value=parameters_file)
+
     route_follower_node = Node(
         package='route_follower',
         executable='route_follower_node',
         name='route_follower_node',
         output='screen',
-        parameters=[parameters_file, {
+        parameters=[parameters_file, LaunchConfiguration('profile'), {
             'map_path': LaunchConfiguration('map_path'),
             'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
         }],
@@ -37,5 +42,6 @@ def generate_launch_description():
     return LaunchDescription([
         map_path_arg,
         use_sim_time_arg,
+        profile_arg,
         route_follower_node,
     ])

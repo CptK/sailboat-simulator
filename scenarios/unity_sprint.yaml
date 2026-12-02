@@ -1,0 +1,35 @@
+description: >
+  Unity's Island Sprint: downwind slalom through the island group, start
+  eastwards, m1 to starboard, m2 to port, m3 to starboard, finish south-west.
+  The waypoints are course_waypoints(course, via=False): the planner has the
+  map, so it finds its own way round the islands; for the stack until it reads
+  courses.
+map: sprint
+boat: {east: -45, north: 0}
+wind: {direction: 0, speed: 8}
+waypoints:
+  - [0, 0]
+  - [14.6, 3.2]
+  - [165.5, 46.3]
+  - [23.6, -125.4]
+  - [210, -206.6]
+  - [48, -320]
+  - [36.4, -329.5]
+video:
+  speedup: 4
+  fps: 30
+course:
+  marks:
+    committee: [0, -25]
+    pin: [0, 25]
+    m1: [145, 32]
+    m2: [48, -120]
+    m3: [185, -208]
+    finish-boat: [62, -337]
+    finish-pin: [34, -303]
+  sequence:
+    - {start: [committee, pin], time: 10}
+    - {round: m1, side: starboard, via: [[78, 72]]}
+    - {round: m2, side: port}
+    - {round: m3, side: starboard}
+    - {finish: [finish-boat, finish-pin], via: [[132, -224], [108, -268]]}

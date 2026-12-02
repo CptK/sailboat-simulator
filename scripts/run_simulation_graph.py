@@ -45,6 +45,15 @@ run again, e.g. at another speed (it adds video_1x.mp4 next to the other):
 Ctrl+C ends the sail early; what was sailed is still rendered. A second Ctrl+C
 skips the rendering.
 
+With --sim unity the boat sails in a simulator behind the simulator protocol
+(docs/sim_protocol.md) instead of MuJoCo, usually the Unity game's headless
+server; sim_bridge_node takes the simulation node's place, loads the scenario
+there and sends the mission (at the start gun, if the scenario has a course).
+No video is rendered for it; Unity draws the boat itself.
+
+    python scripts/run_simulation_graph.py -s unity_sprint --sim unity
+    python scripts/run_simulation_graph.py -s unity_sprint --sim unity --wave-height 1.5 --opponent
+
 Rarely needed: --realtime-factor sails faster or slower than real time,
 --workers sets the render processes, and --live-video renders while sailing
 (slow without a GPU, since the run waits for every frame).
@@ -181,6 +190,17 @@ def main():
                         help="sail and record, but do not render the video")
     parser.add_argument("--live-video", action="store_true",
                         help="render while sailing instead of afterwards (slow)")
+    parser.add_argument("--sim", choices=("mujoco", "unity"), default="mujoco",
+                        help="the simulator: MuJoCo (default) or a protocol simulator at --url")
+    parser.add_argument("--url", default="ws://127.0.0.1:8765",
+                        help="--sim unity: the simulator's WebSocket")
+    parser.add_argument("--seed", type=int, default=0, help="--sim unity: weather seed")
+    parser.add_argument("--wave-height", type=float, default=-1.0, metavar="M",
+                        help="--sim unity: wave height in metres (default: the scenario's)")
+    parser.add_argument("--hazards", action="store_true",
+                        help="--sim unity: leave the simulator's hazards on")
+    parser.add_argument("--opponent", action="store_true",
+                        help="--sim unity: race the simulator's own bot")
     parser.add_argument("--list", action="store_true", help="list scenarios and exit")
     parser.add_argument("--check", action="store_true",
                         help="validate the scenario against its map and exit")
@@ -201,8 +221,9 @@ def main():
               f"{len(scenario.waypoints)} via points, {len(scenario.buoys)} buoys.")
         return
 
+    unity = args.sim == "unity"
     speedup = args.video_speedup or scenario.video_speedup
-    render_video = scenario.video_enabled and not args.no_video
+    render_video = scenario.video_enabled and not args.no_video and not unity
     run_dir = RUNS_DIR / f"{scenario.name}_{time.strftime('%Y-%m-%d_%H-%M-%S')}"
     run_dir.mkdir(parents=True)
     shutil.copyfile(scenario.path, run_dir / "scenario.yaml")
@@ -275,8 +296,13 @@ def main():
 
         # 1. Launch the ROS system, including the graph planner
         print("\n[1/5] Launching ROS system (with graph_route_planner)...")
+        sim_args = [f"sim:={args.sim}"]
+        if unity:
+            sim_args += [f"scenario:={scenario.path}", f"unity_url:={args.url}", f"seed:={args.seed}",
+                         f"wave_height:={args.wave_height}", f"hazards:={str(args.hazards).lower()}",
+                         f"opponent:={str(args.opponent).lower()}"]
         ros_process = subprocess.Popen(
-            ["ros2", "launch", str(REPO / "launch" / "launch_graph.py"),
+            ["ros2", "launch", str(REPO / "launch" / "launch_graph.py"), *sim_args,
              f"map:={scenario.map}", f"grid_spacing:={scenario.grid_spacing}",
              f"max_leg_distance:={scenario.max_leg_distance}",
              f"render_mode:={'video' if args.live_video else 'record'}",
@@ -290,6 +316,16 @@ def main():
         print(f"Waiting {STARTUP_DELAY}s for system to initialize...")
         time.sleep(STARTUP_DELAY)
 
+        if unity:
+            # The bridge loaded the scenario and sends the wind and mission itself.
+            print("\n[2-4/5] sim_bridge_node loaded the scenario; it sends the mission "
+                  "(at the start gun if there is a course).")
+        else:
+            send_scenario()
+
+        _report_and_wait()
+
+    def send_scenario():
         # 2. Send environment creation message
         print("\n[2/5] Initializing environment...")
         publish_message(
@@ -318,6 +354,7 @@ def main():
             build_mission_message(scenario)
         )
 
+    def _report_and_wait():
         # 5. Report what the planner made of it.
         planning_delay = scenario.planning_delay
         print(f"\n[5/5] Waiting {planning_delay}s for the planner to expand the mission...")
