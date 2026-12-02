@@ -4,3 +4,6 @@
 .env
 .env.*
 !.env.example
+
+# Not needed in the image
+.git
