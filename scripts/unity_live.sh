@@ -55,12 +55,19 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker pull -q "$IMAGE"
 fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
+# The build volumes are only valid for the image they were built in (it holds ROS)
+IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$IMAGE")"
 
 echo "ROS stack: scenario $(basename "$SCENARIO_PATH"), map $MAP, simulator $URL"
 exec docker run --rm --init --name "$NAME" \
   -v "$REPO":/ws -v sail-unity-build:/ws/build -v sail-unity-install:/ws/install -v sail-unity-log:/ws/log \
-  -w /ws -e PYTHONPATH=/ws/src/sim_protocol -e PYTHONUNBUFFERED=1 \
+  -w /ws -e PYTHONPATH=/ws/src/sim_protocol -e PYTHONUNBUFFERED=1 -e IMAGE_ID="$IMAGE_ID" \
   "$IMAGE" bash -c "
+    if [[ \"\$(cat build/.image 2>/dev/null)\" != \"\$IMAGE_ID\" ]]; then
+      echo 'new image: rebuilding the ROS packages from scratch'
+      rm -rf build/* build/.image install/* log/*
+      echo \"\$IMAGE_ID\" > build/.image
+    fi
     python3 -c 'import pydantic, websockets, yaml' 2>/dev/null ||
       { echo 'Error: $IMAGE predates the simulator protocol (no pydantic/websockets): docker pull $IMAGE' >&2; exit 1; }
     source /opt/ros/jazzy/setup.bash &&
