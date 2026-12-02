@@ -2,6 +2,8 @@
 
 A complete ROS2-based autonomous sailboat navigation system with physics-based simulation, PID control, and intelligent route planning.
 
+**Guide:** [cptk.github.io/sailboat-simulator](https://cptk.github.io/sailboat-simulator/): sailing with the Unity simulator, building your own bot, and the simulator protocol (built from `docs/` by `.github/workflows/docs.yml`).
+
 ## Table of Contents
 
 - [Overview](#overview)
@@ -176,10 +178,19 @@ a course, use the editor (or copy a file in `scenarios/` and edit it); the run s
 
 A scenario can also hold a race **course** (start line, marks with rounding
 sides, gates, finish line) with the same rules as the Unity game; see
-[`scenarios/README.md`](scenarios/README.md#course). The planned **simulator
+[`scenarios/README.md`](scenarios/README.md#course). The **simulator
 protocol**, one interface for MuJoCo and the Unity game, is specified in
-[`docs/sim_protocol.md`](docs/sim_protocol.md), with message models in
-`src/sim_protocol` (`pytest src/sim_protocol/test`).
+[`docs/sim_protocol.md`](docs/sim_protocol.md). Its Python package
+[`src/sim_protocol`](src/sim_protocol/README.md) needs no ROS
+(`pip install -e src/sim_protocol`): the message models, a client, a Gymnasium
+environment and a starter bot for hackathon participants
+(`pytest src/sim_protocol/test`). Unity serves the protocol today; MuJoCo does
+not yet. [`src/sim_bridge`](src/sim_bridge/README.md) lets the navigation stack
+sail the Unity boat: `sim_bridge_node` takes the simulation node's place
+(`launch_graph.py sim:=unity`), and `scripts/closed_loop.py --sim unity` runs
+the same nodes deterministically against it. Unity's maps are in the catalog
+as `sprint` and `archipelago` (`scripts/export_unity_maps.py`), its courses in
+`scenarios/unity_*.yaml`.
 
 ### LLM pilot
 
