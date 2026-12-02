@@ -2,6 +2,8 @@
 
 - Adds READMEs that live next to their code as pages, so they are written once:
   src/sim_protocol/README.md and scenarios/README.md.
+- Generates the "ROS system" section from the code (ros_system.py): a page
+  per node, an overview and the messages, added to the nav after Reference.
 - Rewrites relative links that leave docs/ (to code, scenario files, other
   READMEs): to the page when the target is on the site, otherwise to the file
   on GitHub.
@@ -11,9 +13,13 @@ from __future__ import annotations
 
 import posixpath
 import re
+import sys
 from pathlib import Path
 
 from mkdocs.structure.files import File
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ros_system  # noqa: E402
 
 #: site page -> the repository file it is made from (outside docs/)
 EXTRA_PAGES = {
@@ -29,10 +35,27 @@ def _root(config) -> Path:
     return Path(config.config_file_path).resolve().parent
 
 
+#: site page -> Markdown generated from the code, filled by on_config
+GENERATED: dict[str, str] = {}
+
+
+def on_config(config):
+    pages, nav = ros_system.pages(_root(config), config.repo_url)
+    GENERATED.clear()
+    GENERATED.update(pages)
+    entry = {"ROS system": nav}
+    titles = [next(iter(item)) if isinstance(item, dict) else None for item in config.nav]
+    at = titles.index("Reference") + 1 if "Reference" in titles else len(config.nav)
+    config.nav.insert(at, entry)
+    return config
+
+
 def on_files(files, config):
     root = _root(config)
     for uri, source in EXTRA_PAGES.items():
         files.append(File.generated(config, uri, abs_src_path=str(root / source)))
+    for uri, content in GENERATED.items():
+        files.append(File.generated(config, uri, content=content))
     return files
 
 

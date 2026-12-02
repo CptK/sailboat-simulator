@@ -14,6 +14,7 @@ nav:
       - Simulator protocol: sim_protocol.md
       - Python client and Gym: python-client.md      # src/sim_protocol/README.md (added by the hook)
       - Scenarios and courses: scenarios.md          # scenarios/README.md (added by the hook)
+  # "ROS system" goes here, generated from src/ by .github/docs/ros_system.py
   - More:
       - LLM pilot: llm_pilot.md
 

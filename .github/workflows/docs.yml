@@ -1,6 +1,7 @@
 name: Documentation
 
-# Builds the guide (mkdocs.yml, docs/, and the READMEs it includes) and
+# Builds the guide (mkdocs.yml, docs/, the READMEs it includes and the ROS
+# system pages generated from src/, see .github/docs/ros_system.py) and
 # publishes it on GitHub Pages. Pull requests only build it, to catch broken
 # links. Needs Settings > Pages > Source: "GitHub Actions" once.
 
@@ -14,6 +15,9 @@ on:
       - .github/workflows/docs.yml
       - scenarios/README.md
       - src/sim_protocol/README.md
+      - src/**/*.py                 # the ROS system pages: docstrings, topics, parameters
+      - src/*/resource/parameters.yaml
+      - src/*/msg/*.msg
   pull_request:
     branches: [main]
     paths:
@@ -23,6 +27,9 @@ on:
       - .github/workflows/docs.yml
       - scenarios/README.md
       - src/sim_protocol/README.md
+      - src/**/*.py                 # the ROS system pages: docstrings, topics, parameters
+      - src/*/resource/parameters.yaml
+      - src/*/msg/*.msg
   workflow_dispatch:
 
 permissions:
