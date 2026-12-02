@@ -13,8 +13,12 @@ What it does, in about a hundred lines you can change:
   than TACK_ANGLE) it beats: close-hauled on one tack, tacking when it gets
   too far off the line to the point (LANE metres, or a quarter of the
   distance to the point when that is more).
-- It trims the sail to the apparent wind, and waits behind the start line
-  until shortly before the gun.
+- It waits behind the start line until shortly before the gun.
+
+It decides a heading; the autopilot (sim_protocol.pilot: the navigation
+stack's controller) steers it and trims the sail. With --direct it sets rudder
+and sail itself instead: a proportional rudder and a sail eased with the
+apparent wind.
 
 It knows nothing about islands: the course's via points keep it clear.
 """
@@ -74,11 +78,11 @@ class StarterBot:
             self.points.pop(0)
         return self.points[0]
 
-    def act(self, obs, me):
-        """The action for boat `me` in observation `obs`: {"rudder": deg, "sail": deg}."""
+    def decide(self, obs, me):
+        """What boat `me` should do: {"heading": compass deg, "sail": deg, or None for the autopilot's trim}."""
         boat, race_clock = obs.boats[me], obs.race_clock
         if boat.race.finished:
-            return {"rudder": 0.0, "sail": 90.0}
+            return {"heading": boat.heading, "sail": 90.0}
         if boat.race.ocs:                                   # over early: back behind the start line
             into, out = self.course.leg_directions(0)
             target = add(self.course.point(0), out, -15.0)
@@ -96,16 +100,20 @@ class StarterBot:
         else:                                               # remember the tack we would be on
             self.tack = 1 if wrap180(want - wind) > 0 else -1
 
-        rudder_max = self.limits.rudder_max
-        rudder = max(-rudder_max, min(rudder_max, 1.2 * wrap180(want - boat.heading)))
-        low, high = self.limits.boom_range
-        sail = max(low, min(high, 0.55 * abs(boat.apparent_wind.angle)))
+        sail = None                                         # the autopilot trims
         if race_clock is not None and race_clock < 0 and boat.race.next == 0:
-            if distance_to(boat, target) > START_SPEED * -race_clock:
-                pass                                        # late: go
-            else:
+            if distance_to(boat, target) <= START_SPEED * -race_clock:
                 sail = 90.0                                 # early: let the sail flap, drift
-        return {"rudder": round(rudder, 2), "sail": round(sail, 2)}
+        return {"heading": want % 360.0, "sail": sail}
+
+    def act(self, obs, me):
+        """--direct: rudder and sail for boat `me` without the autopilot: {"rudder": deg, "sail": deg}."""
+        boat, wish = obs.boats[me], self.decide(obs, me)
+        rudder_max = self.limits.rudder_max
+        rudder = max(-rudder_max, min(rudder_max, 1.2 * wrap180(wish["heading"] - boat.heading)))
+        low, high = self.limits.boom_range
+        sail = wish["sail"] if wish["sail"] is not None else 0.55 * abs(boat.apparent_wind.angle)
+        return {"rudder": round(rudder, 2), "sail": round(max(low, min(high, sail)), 2)}
 
 
 def main():
@@ -117,15 +125,22 @@ def main():
     ap.add_argument("--opponent", action="store_true", help="race the simulator's built-in bot")
     ap.add_argument("--step", type=float, default=0.2, help="seconds per step")
     ap.add_argument("--max-time", type=float, default=600.0)
+    ap.add_argument("--direct", action="store_true", help="set rudder and sail itself instead of the autopilot")
     args = ap.parse_args()
 
     boats = [{"id": "me"}] + ([{"id": "rival", "controller": "builtin"}] if args.opponent else [])
     with SimClient(args.url, client="starter-bot/0.1") as sim:
         loaded = sim.load(args.scenario, boats=boats, seed=args.seed, options={"hazards": args.hazards})
         bot = StarterBot(sim.course, loaded.boats[0].limits)
+        if not args.direct:
+            from sim_protocol.pilot import Autopilot
+            pilot = Autopilot(sim)
         obs = sim.reset()
         while obs.time < args.max_time and not obs.boats["me"].race.finished:
-            obs = sim.step(args.step, {"me": bot.act(obs, "me")})
+            if args.direct:
+                obs = sim.step(args.step, {"me": bot.act(obs, "me")})
+            else:
+                obs = pilot.step(args.step, {"me": bot.decide(obs, "me")})
             for e in obs.events:
                 if e.boat in ("me", None) and e.kind not in ("afloat", "righted"):
                     print(f"{obs.race_clock:7.1f} s  {e.kind} {e.element if e.element is not None else ''}"

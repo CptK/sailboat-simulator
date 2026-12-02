@@ -18,6 +18,7 @@ not yet.
 pip install -e src/sim_protocol             # client: pydantic, websockets, pyyaml, numpy
 pip install -e "src/sim_protocol[gym]"      # + gymnasium and pillow, for SailEnv
 pip install -e "src/sim_protocol[images]"   # + pillow, to decode camera images
+pip install -e "src/sim_protocol[pilot]"    # + scipy, for the Autopilot (steer by heading)
 pip install -e "src/sim_protocol[test]"     # everything the tests use
 ```
 
@@ -177,20 +178,52 @@ lines:
 python src/sim_protocol/examples/starter_bot.py                 # Island Sprint on ws://127.0.0.1:8765
 python src/sim_protocol/examples/starter_bot.py --opponent      # race Unity's built-in bot
 python src/sim_protocol/examples/starter_bot.py --hazards --seed 5
+python src/sim_protocol/examples/starter_bot.py --direct        # its own rudder and trim, no autopilot
 ```
 
 - **Plan.** For each course element it builds a list of points to sail through. These are the
   course's via points, then three points around a mark on the side the course says, or a point
   just through the middle of a line.
-- **Steer.** It steers for the next point. If the point is upwind (closer than 45° to the wind),
-  it beats: close-hauled on one tack, tacking when it gets too far off the direct line.
-- **Trim.** The sail follows the apparent wind. Before the start it lets the sail flap until it
-  is time to go. If it is over the line early, it returns behind the line.
+- **Head.** It picks a heading for the next point. If the point is upwind (closer than 45° to
+  the wind), it beats: close-hauled on one tack, tacking when it gets too far off the direct
+  line. The [autopilot](#steer-by-heading-autopilot) steers that heading and trims the sail.
+- **Start.** Before the start it lets the sail flap until it is time to go. If it is over the
+  line early, it returns behind the line.
 
-It finishes Island Sprint in about 172 s (seeds 0 and 7), 185 s (seed 3), and about 216 s with
-hazards on. Unity's built-in bot takes about 160 s, so there is room to improve. Ideas:
-better trim, laylines, a planner that knows the islands (`sim.loaded.map`), or avoiding the
-other boats.
+It finishes Island Sprint in 176 s, 171 s and 171 s (seeds 0, 3, 7), and 192 s with hazards on
+(seed 5). With `--direct` (a proportional rudder, the sail eased with the apparent wind) it takes
+172 s, 185 s and 172 s, and with hazards it gets stuck at the third mark. Unity's built-in bot
+takes about 160 s, so there is room to improve. Ideas: laylines, a better start, a planner that
+knows the islands (`sim.loaded.land`; it does not finish Archipelago), or avoiding the other
+boats.
+
+## Steer by heading: Autopilot
+
+A bot can leave rudder and sail to the navigation stack's own controller and decide only the
+heading. `Autopilot` runs the same code as the stack's `controller_node` (`src/controller`): the
+LQR rudder controller with the boat's config (`resource/lqr/unity.yaml` for the Unity game,
+`mujoco.yaml` for MuJoCo, chosen from `sim.hello.simulator`) and the sail table.
+
+```python
+from sim_protocol.pilot import Autopilot
+
+pilot = Autopilot(sim)                                  # after sim.load(...)
+obs = pilot.reset(seed=0)
+obs = pilot.step(0.5, {"me": 245.0})                    # sail compass heading 245 for 0.5 s
+obs = pilot.step(0.5, {"me": {"heading": 245.0, "sail": 30.0}})   # set the sail yourself
+obs = pilot.step(0.5, {"me": (5.0, 60.0)})              # direct rudder and sail, as sim.step
+```
+
+`step(seconds, commands)` advances in control periods of 0.04 s (two Unity ticks), recomputing
+rudder and sail from each observation, and returns the last observation with the events of the
+whole step. A command holds until the next one. Lockstep only. `Autopilot(sim, lqr_config=...)`
+picks another config (a name in `src/controller/resource/lqr/` or a path);
+`HeadingController(lqr_config, limits)` is the controller for one boat, without stepping:
+`rudder(boat, heading)`, `sail(boat)`, `command(boat, heading, sail=None)`.
+
+It needs scipy (`[pilot]`) and this repository's `src/controller`, which it imports from next to
+`src/sim_protocol` (or as an installed `controller` package). It holds whatever heading it is
+given: steering clear of the wind's no-go zone and of land is the bot's job.
 
 ## Gymnasium
 
@@ -302,6 +335,7 @@ src/sim_protocol/
     land.py                 loaded.land as lookups, polygons and GeoJSON map files
     scenario.py             the scenario format and its checks (scripts/scenario.py re-exports it)
     env.py                  SailEnv, ProgressReward, OBS_FIELDS (needs gymnasium)
+    pilot.py                Autopilot, HeadingController: steer by heading with src/controller
   examples/                 starter_bot.py, random_agent.py
   test/                     unit tests, fake_sim.py, test_unity.py (integration)
 ```

@@ -1,49 +1,87 @@
 # Build your own bot
 
 A bot is a program that, again and again, reads the state of the race and
-answers with two numbers: a **rudder** angle and a **sail** setting. The
-[simulator protocol](sim_protocol.md) is the whole interface between it and
-the simulator; this page is the part of it a bot needs.
+decides what the boat should do. It can answer at one of two levels:
 
-There are four ways in. Pick by how you want to work:
+| | Your bot sends | Who sets rudder and sail |
+|---|---|---|
+| **Heading** (default) | a compass heading to sail, and the sail if it wants | the **autopilot**: the navigation stack's own controller (LQR rudder, trim table), tuned for each simulator's boat |
+| **Direct** | a rudder angle and a sail setting | your bot |
+
+Start with **heading**: it lets you work on tactics (where to go, when to tack,
+how to start) with a controller that is known to hold a course on this boat.
+Go **direct** when steering and trim are what you want to beat, or for
+learning low-level control. Both can be mixed: per boat and per step.
+
+The [simulator protocol](sim_protocol.md) is the whole interface between a bot
+and the simulator; this page is the part of it a bot needs. There are four ways
+in:
 
 | | Use | For |
 |---|---|---|
-| **Python client** | `SimClient` from `src/sim_protocol` | most bots: a loop of observe → decide → act, with course helpers |
-| **Gymnasium** | `SailEnv` (`"SailSim-v0"`) | reinforcement learning: a flat observation vector, a reward |
-| **Any language** | a WebSocket and JSON | bots in Rust, C++, JavaScript, ...: [the messages](#any-language) are small |
-| **ROS 2** | the `/sense/*` and `/control/*` topics | replacing a part of the navigation stack: [topics](#as-ros-nodes) |
+| **Python client** | `SimClient` and `Autopilot` from `src/sim_protocol` | most bots: a loop of observe → decide → act, with course helpers |
+| **Gymnasium** | `SailEnv` (`"SailSim-v0"`) | reinforcement learning: a flat observation vector, a reward (direct control) |
+| **Any language** | a WebSocket and JSON | bots in Rust, C++, JavaScript, ...: [the messages](#any-language) are small (direct control) |
+| **ROS 2** | the stack's topics | replacing a part of the navigation stack: [topics](#as-ros-nodes); heading via `/planning/desired_heading` |
 
-Start the simulator first ([Sailing with Unity](unity.md#1-start-the-simulator)).
+Start the simulator first ([Sailing with Unity](unity.md#1-start-the-simulator)),
+and install the client with the autopilot:
+
+```bash
+pip install -e "src/sim_protocol[pilot]"
+```
 
 ## The loop
 
-```python
-from sim_protocol import SimClient, bearing, wrap180
+=== "Heading (default)"
 
-def act(obs, me, sim):
-    """Decide: the rudder and sail for boat `me`, in degrees."""
-    boat = obs.boats[me]
-    target = sim.course.next_point(boat)                    # the next mark, or the middle of the next line
-    error = wrap180(bearing((boat.east, boat.north), target) - boat.heading)
-    rudder = max(-35, min(35, 1.0 * error))                 # + = turn right
-    sail = 0.55 * abs(boat.apparent_wind.angle)              # ease the sail as the wind comes aft
-    return {"rudder": rudder, "sail": sail}
+    ```python
+    from sim_protocol import SimClient, bearing
+    from sim_protocol.pilot import Autopilot
 
-with SimClient("ws://127.0.0.1:8765", client="my-bot/0.1") as sim:
-    loaded = sim.load("sprint", boats=["me"], options={"hazards": False})
-    obs = sim.reset(seed=0)
-    while not obs.boats["me"].race.finished and obs.time < 600:
-        obs = sim.step(0.2, {"me": act(obs, "me", sim)})     # apply, then advance 0.2 s
-        for event in obs.events:
-            print(f"{event.time:6.1f} {event.kind} {event.boat}")
-```
+    def decide(obs, me, sim):
+        """Where to go: a compass heading for boat `me`."""
+        boat = obs.boats[me]
+        target = sim.course.next_point(boat)             # the next mark, or the middle of the next line
+        return bearing((boat.east, boat.north), target)
 
-This bot sails straight at every mark, so it stalls the moment a mark is
+    with SimClient("ws://127.0.0.1:8765", client="my-bot/0.1") as sim:
+        sim.load("sprint", boats=["me"], options={"hazards": False})
+        pilot = Autopilot(sim)                           # the controller for this simulator's boat
+        obs = pilot.reset(seed=0)
+        while not obs.boats["me"].race.finished and obs.time < 600:
+            obs = pilot.step(0.5, {"me": decide(obs, "me", sim)})   # sail that heading for 0.5 s
+            for event in obs.events:
+                print(f"{event.time:6.1f} {event.kind} {event.boat}")
+    ```
+
+=== "Direct"
+
+    ```python
+    from sim_protocol import SimClient, bearing, wrap180
+
+    def act(obs, me, sim):
+        """Rudder and sail for boat `me`, in degrees."""
+        boat = obs.boats[me]
+        target = sim.course.next_point(boat)
+        error = wrap180(bearing((boat.east, boat.north), target) - boat.heading)
+        rudder = max(-35, min(35, 1.0 * error))          # + = turn right
+        sail = 0.55 * abs(boat.apparent_wind.angle)       # ease the sail as the wind comes aft
+        return {"rudder": rudder, "sail": sail}
+
+    with SimClient("ws://127.0.0.1:8765", client="my-bot/0.1") as sim:
+        sim.load("sprint", boats=["me"], options={"hazards": False})
+        obs = sim.reset(seed=0)
+        while not obs.boats["me"].race.finished and obs.time < 600:
+            obs = sim.step(0.2, {"me": act(obs, "me", sim)})        # apply, then advance 0.2 s
+    ```
+
+Either bot sails straight at every mark, so it stalls the moment a mark is
 upwind (a boat cannot sail closer than about 45° to the wind) and runs into
 islands. [`examples/starter_bot.py`](../src/sim_protocol/examples/starter_bot.py)
 is the next step: it tacks upwind, rounds marks on the correct side, and times
-the start. Copy it and improve it.
+the start, steering by heading (`--direct` for its own rudder and trim). Copy
+it and improve it.
 
 ## Before the race: `loaded`
 
@@ -92,7 +130,34 @@ Events: `gun`, `started`, `ocs`, `ocs_cleared`, `rounded`, `gate`, `finished`,
 
 ## Every step: what your bot sends
 
-`{"rudder": degrees, "sail": degrees}` per boat you sail:
+### Heading
+
+`pilot.step(seconds, commands)` takes, per boat you sail:
+
+| Command | Means |
+|---|---|
+| `245.0` | sail compass heading 245°; the autopilot trims the sail |
+| `{"heading": 245.0, "sail": 30.0}` | the heading, with the sail set by you (`"sail": None`: the autopilot's) |
+| `{"rudder": 5.0, "sail": 60.0}` or `(5.0, 60.0)` | direct, for this boat and step |
+
+A command holds until the next one; a boat left out keeps its last. Within
+the step the autopilot recomputes rudder and sail every 0.04 s of simulated
+time, from the boat's heading, yaw rate and speed and the wind at the boat,
+as the stack's `controller_node` does. It returns the last observation, with
+the events of the whole step.
+
+What the autopilot does not do: decide where to go. It holds the heading you
+give it, also one too close to the wind (where the boat stalls) or onto land.
+Tacking, laylines and keeping clear of islands are your bot's job.
+
+Under the hood: `HeadingController(lqr_config, limits)` is the controller for
+one boat (`rudder(boat, heading)`, `sail(boat)`), with the LQR config from
+`src/controller/resource/lqr/` (`unity` for the Unity game, chosen from
+`sim.hello.simulator`). See [Python client](python-client.md#steer-by-heading-autopilot).
+
+### Direct
+
+`{"rudder": degrees, "sail": degrees}` per boat you sail (`sim.step(seconds, ...)`):
 
 - **rudder**: + turns the boat to the right (starboard). The protocol accepts
   −45 to 45; the boat stops at its `rudder_max`.
@@ -102,7 +167,9 @@ Events: `gun`, `started`, `ocs`, `ocs_cleared`, `rounded`, `gate`, `finished`,
 
 A value outside the protocol's range is an error (`SimError: bad_request`), not
 clamped: a sign or unit mistake should fail loudly. A field left out keeps its
-last value. After a reset: rudder 0, sail 45.
+last value. After a reset: rudder 0, sail 45. The rudder holds for the whole
+step, so the step length is your steering rate: the starter bot's simple
+rudder works at 0.2 s; the autopilot updates every 0.04 s.
 
 ## The race
 
@@ -129,8 +196,9 @@ The full rules are in [Scenarios and courses](scenarios.md#course); in short:
 The client runs in **lockstep**: the world stands still between your steps,
 however long your bot thinks, and the same seed and actions give the same
 race. Unity's physics tick is 0.02 s (`sim.hello.tick`); a step advances a
-whole number of ticks, so use multiples of it. 0.1–0.5 s per step is
-typical: a decision rate of 2–10 Hz.
+whole number of ticks, so use multiples of it. With the autopilot, 0.2–1 s
+per decision is plenty (it steers in between); a direct bot steps as often as
+its steering needs.
 
 **Seeds** set the weather (gusts, shifts, waves): `sim.reset(seed=s)`, with
 0 ≤ s < 2³¹. Test on several. The obstacles stay the same for every seed.
@@ -140,7 +208,7 @@ off is easier to start with), `wave_height` (m), `boat_collisions`.
 
 **Real time** (`SimClient(url, mode="realtime")`) runs the world at wall-clock
 speed instead: for racing a person at the keyboard (`controller: "human"`).
-See [Python client](python-client.md#real-time).
+See [Python client](python-client.md#real-time). The autopilot steers in lockstep only.
 
 ## Racing other boats
 
@@ -171,6 +239,11 @@ message. A session, with `→` from your bot and `←` from the simulator:
 ← {"type": "observe", "re": 4, "time": 0.2, ...}
 ```
 
+The protocol itself only knows rudder and sail: to steer by heading from
+another language, port the controller (`src/controller/controller/lqr.py` and
+`sail_controller.py`, about 150 lines, with the boat's config from
+`resource/lqr/`) or run your bot's decisions through the ROS stack.
+
 Every request carries an `id`; the reply echoes it as `re`. An error comes back
 as `{"type": "error", "re": 4, "code": "bad_request", "message": "..."}` and
 changes nothing. Every message and field: [Simulator protocol](sim_protocol.md).
@@ -180,7 +253,10 @@ changes nothing. Every message and field: [Simulator protocol](sim_protocol.md).
 To replace a part of the navigation stack (say, a planner of your own), write
 a ROS 2 node against the stack's topics. `sim_bridge_node` provides them for
 Unity and `simulation_node` for MuJoCo, so the same node runs in both.
-Message types are in `src/boat_msgs/msg`.
+Message types are in `src/boat_msgs/msg`. The heading level is
+`/planning/desired_heading`: publish it from your node and leave
+`controller_node` running; for direct control, publish `/control/*` and leave
+it out.
 
 | Topic | Type | |
 |---|---|---|
@@ -188,6 +264,7 @@ Message types are in `src/boat_msgs/msg`.
 | `/sense/heading` | `Heading` | compass degrees |
 | `/sense/wind` | `Wind` | `angle` (from, deg), `speed` (m/s) |
 | `/sense/collision` | `Bool` | aground or colliding |
+| `/planning/desired_heading` | `Heading` | the heading `controller_node` steers (the autopilot) |
 | `/control/rudder` | `RudderAngle` | `angle`, degrees, + = turn right |
 | `/control/sail` | `SailAngle` | `sail_angle`, degrees, 0 = in |
 | `/planning/mission` | `Route` | the waypoints to sail (from the scenario) |
@@ -201,7 +278,7 @@ scenario's waypoints. That is where a node of your own can start.
 
 - Wind **from**, not to: `wind.direction` 0 means wind from the north, blowing
   south.
-- Rudder **+ = right**. Sail **0 = in**, 90 = out.
+- Heading is **compass**: 0 north, 90 east. Rudder **+ = right**. Sail **0 = in**, 90 = out.
 - `race_clock < 0` is the countdown; don't cross the start line before 0.
 - Rounding side: **port = mark on your left**.
 - Close the connection when done (`with SimClient(...)`), or the next client

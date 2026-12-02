@@ -60,7 +60,7 @@ reaches it as `host.docker.internal`).
 ## 2. Sail it from Python
 
 ```bash
-pip install -e src/sim_protocol                 # the client
+pip install -e "src/sim_protocol[pilot]"        # the client, and the autopilot (steer by heading)
 pip install -e "src/sim_protocol[gym]"          # + Gymnasium, for training
 ```
 
@@ -69,23 +69,27 @@ Run the starter bot, a hundred lines that sail any course:
 ```bash
 python src/sim_protocol/examples/starter_bot.py               # Island Sprint
 python src/sim_protocol/examples/starter_bot.py --opponent    # race Unity's own bot
-python src/sim_protocol/examples/starter_bot.py --scenario archipelago --hazards --seed 5
+python src/sim_protocol/examples/starter_bot.py --hazards --seed 5    # barrels, whales, motorboats
 ```
 
-It finishes Island Sprint in about 172 s; Unity's built-in bot takes about
-160 s. [Build your own bot](bot.md) explains what it reads and sends, and how
-to beat it.
+It decides headings; the autopilot (the navigation stack's controller) steers
+them and trims the sail. It finishes Island Sprint in about 171-176 s; Unity's
+built-in bot takes about 160 s. [Build your own bot](bot.md) explains what it
+reads and sends, and how to beat it.
 
-The client in five lines:
+The client in a few lines:
 
 ```python
 from sim_protocol import SimClient
+from sim_protocol.pilot import Autopilot
 
 with SimClient("ws://127.0.0.1:8765") as sim:
     sim.load("sprint", boats=["me"])
-    obs = sim.reset(seed=1)
+    pilot = Autopilot(sim)
+    obs = pilot.reset(seed=1)
     while not obs.boats["me"].race.finished and obs.time < 300:
-        obs = sim.step(0.2, {"me": (5.0, 60.0)})       # rudder, sail (degrees) for 0.2 s
+        obs = pilot.step(0.5, {"me": 120.0})             # sail compass heading 120 for 0.5 s
+        # or direct: obs = sim.step(0.2, {"me": (5.0, 60.0)})   # rudder, sail in degrees
 ```
 
 ### Train a policy

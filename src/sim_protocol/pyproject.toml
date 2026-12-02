@@ -19,7 +19,8 @@ dependencies = [
 images = ["pillow"]                        # decode render images
 gym = ["gymnasium>=1.0", "pillow"]         # SailEnv (camera observations need pillow)
 maps = ["shapely"]                         # check positions on this repository's maps
-test = ["pytest", "gymnasium>=1.0", "pillow", "shapely"]
+pilot = ["scipy"]                          # Autopilot: steer by heading (needs src/controller)
+test = ["pytest", "gymnasium>=1.0", "pillow", "shapely", "scipy"]
 
 [tool.setuptools]
 packages = ["sim_protocol"]
