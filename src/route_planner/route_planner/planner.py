@@ -1,7 +1,48 @@
-"""A mission planner that generates a path for a robot to follow."""
+"""The mission: the route through the waypoints, and what to steer at each step.
+
+## Planning
+
+plan() splits the mission into legs between hard waypoints, from the boat to the first and then
+from each to the next. A leg at least min_tack_angle + 5 degrees off the wind is sailed straight
+(segment_action.StraightWayAction). A leg closer to the wind is a zigzag of soft waypoints at
+min_tack_angle either side of the wind (segment_action.TackingWayAction). The route is the
+waypoints ahead of the boat, its position left out.
+
+## Steering
+
+step() returns the heading to steer, in this order:
+
+1. **Reached**: on its way to soft waypoints, a boat within dist_threshold of the next hard
+   waypoint skips them. A boat within dist_threshold of the next waypoint moves on to the one
+   after it and replans; after the last one the mission is complete.
+2. **Maneuver in progress**: its next commanded heading. A tack that has not crossed the wind
+   after max_steps_to_cross_wind_when_tacking steps becomes a jibe.
+3. **New maneuver**: if the bearing to the next waypoint is more than 70 degrees from the
+   boat's heading, a tack or jibe starts towards it (maneuver_action). Close to the wind it is a
+   tack; running before it, a jibe, unless the wind is stronger than safe_jibe_threshold.
+4. **Replan**: at most every 5 s, if the leg ahead has become unsailable (the wind shifted) or
+   the boat is more than off_course_threshold off the line between its previous and next
+   waypoint.
+5. Otherwise the bearing to the next waypoint.
+
+```python
+from route_planner.planner import Mission
+from route_planner.waypoint import WayPoint
+
+mission = Mission([WayPoint(40.0, 100.0)], dist_threshold=5.0, min_tack_angle=50.0)
+route = mission.plan(WayPoint(0.0, 0.0), wind_direction=0.0)    # wind from the north
+print([(round(w.east), round(w.north), w.is_soft) for w in route])
+# [(29, 21, True), (13, 32, True), (42, 53, True), (26, 64, True), (58, 87, True),
+#  (40, 100, False)]: tacking up, then the target
+heading = mission.step(WayPoint(0.0, 0.0), heading=45.0, wind_direction=0.0, wind_speed=4.0)
+```
+
+Headings are compass degrees, positions metres east and north, wind speed m/s.
+"""
 
 from datetime import datetime
 from datetime import timedelta
+from typing import Protocol
 
 from route_planner.maneuver_action import JibeManeuver
 from route_planner.maneuver_action import ManeuverAction
@@ -16,25 +57,32 @@ from route_planner.utils import point_to_line_distance
 from route_planner.waypoint import WayPoint
 
 
+class Logger(Protocol):
+    """What the mission needs of a logger, e.g. a ROS node's."""
+
+    def info(self, message: str) -> None: ...
+
+
 class Mission:
-    """A mission planner that generates a path for a robot to follow.
+    """The route through a list of hard waypoints, planned and sailed; see the module docstring.
+
+    Call plan() before the first step().
 
     Args:
-        waypoints (list[WayPoint]): A list of waypoints that the planner will use to generate a path.
-            The first waypoint is not the current location of the robot, but the starting point of the path.
-        dist_threshold (float): The distance threshold at which a waypoint is considered reached (meters).
-        off_course_threshold (float): The threshold at which the robot is considered off course (meters).
-        min_tack_angle (float): The minimum angle between the wind direction and the path direction for the
-            path to be considered sailable (degrees).
-        safe_jibe_threshold (float): The wind speed threshold at which jibing is considered safe (km/h).
-        maneuver_heading_step_size (float): The step size in degrees that the robot will use to adjust its
-            heading during a maneuver.
-        command_step_size_multiplier (float): The multiplier that is applied to the maneuver heading step size
-            to determine the step size of the command that is sent to the robot.
-        heading_tolerance (float): The tolerance in degrees that is allowed for the robot's heading to be off
-            from the target heading.
-        max_steps_to_cross_wind_when_tacking (int): The maximum number of steps that may be used to cross the
-            wind when tacking before the maneuver is considered stuck.
+        waypoints: The hard waypoints to reach, in order. The boat's position is not one of
+            them: plan() starts from it.
+        dist_threshold: Metres from a waypoint at which it counts as reached.
+        off_course_threshold: Metres off the line between the previous and next waypoint that
+            trigger a replan.
+        min_tack_angle: Degrees off the wind a leg must be to be sailed directly.
+        safe_jibe_threshold: Wind speed in m/s above which a turn downwind is made as a tack.
+        maneuver_heading_step_size: Degrees a maneuver turns the commanded heading per step.
+        command_step_size_multiplier: Each maneuver command overshoots its step by
+            (multiplier - 1) steps.
+        heading_tolerance: Degrees within which a maneuver step or target counts as reached.
+        max_steps_to_cross_wind_when_tacking: Steps a tack may take to cross the wind before it
+            becomes a jibe.
+        logger: Logs progress with .info(); None prints instead.
     """
 
     def __init__(
@@ -48,40 +96,62 @@ class Mission:
         command_step_size_multiplier: float = 1.5,
         heading_tolerance: float = 5,
         max_steps_to_cross_wind_when_tacking: int = 40,
-        logger=None,
+        logger: Logger | None = None,
     ) -> None:
-        """Initializes the mission planner with the given waypoints and parameters."""
-        self.hard_waypoints = waypoints
-        self.dist_threshold = dist_threshold
-        self.off_course_threshold = off_course_threshold
-        self.min_tack_angle = min_tack_angle
-        self.safe_jibe_threshold = safe_jibe_threshold
-        self.maneuver_heading_step_size = maneuver_heading_step_size
-        self.command_step_size_multiplier = command_step_size_multiplier
-        self.heading_tolerance = heading_tolerance
-        self.max_steps_to_cross_wind_when_tacking = max_steps_to_cross_wind_when_tacking
-        self.logger = logger
-        self.min_time_between_replanning = timedelta(seconds=5)
-        self.last_replanning_time = datetime.now() - timedelta(seconds=60)
+        self.hard_waypoints: list[WayPoint] = waypoints
+        """The hard waypoints not reached yet."""
+        self.dist_threshold: float = dist_threshold
+        """Metres at which a waypoint counts as reached."""
+        self.off_course_threshold: float = off_course_threshold
+        """Metres off the leg that trigger a replan."""
+        self.min_tack_angle: float = min_tack_angle
+        """Degrees off the wind a leg must be to be sailed directly (planning adds 5)."""
+        self.safe_jibe_threshold: float = safe_jibe_threshold
+        """Wind speed in m/s above which a turn downwind is made as a tack."""
+        self.maneuver_heading_step_size: float = maneuver_heading_step_size
+        """Degrees a maneuver turns the commanded heading per step."""
+        self.command_step_size_multiplier: float = command_step_size_multiplier
+        """How far each maneuver command overshoots its step."""
+        self.heading_tolerance: float = heading_tolerance
+        """Degrees within which a maneuver step or target counts as reached."""
+        self.max_steps_to_cross_wind_when_tacking: int = max_steps_to_cross_wind_when_tacking
+        """Steps a tack may take to cross the wind."""
+        self.logger: Logger | None = logger
+        """Where progress is logged; None prints."""
+        self.min_time_between_replanning: timedelta = timedelta(seconds=5)
+        """Least wall-clock time between replans for a wind shift or being off course."""
+        self.last_replanning_time: datetime = datetime.now() - timedelta(seconds=60)
+        """When the route was last planned (wall clock)."""
 
-        self.completed = False
+        self.completed: bool = False
+        """Whether the last waypoint has been reached."""
         self.maneuver_action: ManeuverAction | None = None
+        """The tack or jibe in progress; None if there is none."""
         self.way_actions: list[WayAction]
+        """One leg per hard waypoint not reached yet, set by plan()."""
         self.route: list[WayPoint]
+        """The waypoints ahead, soft and hard, set by plan(); the first is the next one."""
 
     def plan(self, location: WayPoint, wind_direction: float) -> list[WayPoint]:
-        """Method for planning the mission.
+        """Plan the route from the boat's position through the remaining hard waypoints.
 
         Args:
-            location (WayPoint): The current location of the robot.
+            location: The boat's position.
+            wind_direction: Where the wind blows from, compass degrees.
+
+        Returns:
+            The route (also in self.route): the waypoints ahead, without the boat's position.
+
+        Raises:
+            ValueError: wind_direction is None.
         """
         # set the start of the segment to the current location of the robot, as we start from there
         self.way_actions = self._build_submissions(location, wind_direction)
         self._previous_waypoint = location
         self.route = []
 
-        # This error should never be raised because the node should make sure that this method is only called
-        # when there is a valid wind direction
+        # This error should never be raised because the node should make sure that this method is
+        # only called when there is a valid wind direction
         if wind_direction is None:
             raise ValueError("Wind direction is None. Cannot plan route.")
 
@@ -103,10 +173,24 @@ class Mission:
         self.last_replanning_time = datetime.now()
         return self.route
 
-    def step(self, location: WayPoint, heading: float, wind_direction: float, wind_speed: float) -> float:
-        """Execute one navigation step using heading-difference based maneuvering."""
-        # This error should never be raised because the node should make sure that this method is only called
-        # when there is a valid wind direction
+    def step(self, location: WayPoint, heading: float, wind_direction: float,
+             wind_speed: float) -> float:
+        """The heading to steer now; see Steering in the module docstring.
+
+        Args:
+            location: The boat's position.
+            heading: The boat's heading, compass degrees.
+            wind_direction: Where the wind blows from, compass degrees.
+            wind_speed: m/s, for choosing between tack and jibe.
+
+        Returns:
+            Compass degrees; 0.0 once the mission is complete.
+
+        Raises:
+            ValueError: wind_direction is None.
+        """
+        # This error should never be raised because the node should make sure that this method is
+        # only called when there is a valid wind direction
         if wind_direction is None:
             raise ValueError("Wind direction is None. Cannot plan route.")
 
@@ -116,9 +200,10 @@ class Mission:
         maneuver_threshold = 70.0  # degrees
 
         # Check if waypoint reached FIRST (before calculating heading to potentially wrong waypoint)
-        # When close to a waypoint, bearing calculations become unstable and could trigger spurious maneuvers.
-        # First check if we're close enough to the next hard waypoint while on soft waypoints.
-        # This prevents unnecessary short tacks when we're already within reach of the hard waypoint.
+        # When close to a waypoint, bearing calculations become unstable and could trigger
+        # spurious maneuvers. First check if we're close enough to the next hard waypoint while on
+        # soft waypoints. This prevents unnecessary short tacks when we're already within reach of
+        # the hard waypoint.
         if (
             self.current_waypoint.is_soft
             and len(self.hard_waypoints) > 0
@@ -195,7 +280,8 @@ class Mission:
 
         # Check if replanning needed due to wind/course changes
         if ((datetime.now() - self.last_replanning_time) > self.min_time_between_replanning) and \
-            any([wind := self._critical_wind_change(location, wind_direction), off_course := self._off_course(location)]):
+            any([wind := self._critical_wind_change(location, wind_direction),
+                 off_course := self._off_course(location)]):
             cause = (
                 "wind change and off course"
                 if wind and off_course
@@ -212,36 +298,36 @@ class Mission:
 
     @property
     def current_waypoint(self) -> WayPoint:
-        """Returns the waypoint that the robot is currently navigating to."""
+        """The waypoint the boat is heading for."""
         return self.route[0]
 
     @property
     def next_waypoint(self) -> WayPoint | None:
-        """Returns the next waypoint that the robot will navigate to."""
+        """The waypoint after the current one; None if there is none."""
         return self.route[1] if hasattr(self, "route") and len(self.route) > 1 else None
 
     @property
     def previous_waypoint(self) -> WayPoint:
-        """Returns the previous waypoint that the robot navigated to."""
+        """The waypoint last reached, or the boat's position at the last plan()."""
         return self._previous_waypoint
 
     @property
     def current_submission(self) -> WayAction | None:
-        """Returns the current submission that the robot is executing."""
+        """The leg being sailed; None if there is none."""
         return self.way_actions[0] if self.way_actions else None
 
     def move_to_next_waypoint(self) -> WayPoint:
-        """Removes the first waypoint from the list (reached) and returns the next waypoint.
-
-        Also updates the current submission to the next submission in the list.
-        """
+        """Drop the waypoint reached from the route, and return the next one."""
         self._previous_waypoint = self.route.pop(0)
         return self.route[0]
 
-    def _build_submissions(self, start_location: WayPoint, wind_direction: float) -> list[WayAction]:
+    def _build_submissions(self, start_location: WayPoint,
+                           wind_direction: float) -> list[WayAction]:
+        """One leg from the boat to the first hard waypoint, then one between each two."""
         submissions: list[WayAction] = []
 
-        initial_way_action = self._get_way_action(start_location, self.hard_waypoints[0], wind_direction)
+        initial_way_action = self._get_way_action(start_location, self.hard_waypoints[0],
+                                                  wind_direction)
         submissions.append(initial_way_action)
 
         for i in range(len(self.hard_waypoints) - 1):
@@ -258,13 +344,13 @@ class Mission:
         end: WayPoint,
         wind_direction: float,
     ) -> WayAction:
-        """Returns the way action to navigate from the start location to the end location.
+        """The leg from start to end: straight if it is sailable, otherwise tacking.
 
-        If the wind conditions allow for a direct path, return a WayAction with the direct path, otherwise,
-        return a WayAction with a tacking path.
+        Sailable means at least min_tack_angle + 5 degrees off the wind, so that a small wind shift
+        does not make a leg just planned unsailable.
         """
-        # This error should never be raised because the node should make sure that this method is only called
-        # when there is a valid wind direction
+        # This error should never be raised because the node should make sure that this method is
+        # only called when there is a valid wind direction
         if wind_direction is None:
             raise ValueError("Wind direction is None. Cannot plan route.")
 
@@ -288,8 +374,14 @@ class Mission:
         wind_direction: float,
         wind_speed: float,
     ) -> ManeuverAction:
-        # This error should never be raised because the node should make sure that this method is only called
-        # when there is a valid wind direction
+        """A tack or a jibe onto the bearing to target.
+
+        A tack if the current or the new heading is within 90 degrees of the wind; a jibe if
+        both are more than 120 degrees off it (a tack again above safe_jibe_threshold). In
+        between, a tack.
+        """
+        # This error should never be raised because the node should make sure that this method is
+        # only called when there is a valid wind direction
         if wind_direction is None:
             raise ValueError("Wind direction is None. Cannot plan route.")
 
@@ -344,10 +436,11 @@ class Mission:
             return tack_maneuver if abs(angle_difference) < 180 else jibe_maneuver
 
     def _off_course(self, location: WayPoint) -> bool:
-        """Returns whether the robot is off course.
+        """Whether the boat is more than off_course_threshold off the leg.
 
-        Calculate the line from the location orthogonal to the line between the previous and current waypoint.
-        If the distance is greater than the threshold, the robot is off course.
+        The leg is the line from the previous to the current waypoint. A boat whose projection
+        falls outside it (behind the previous waypoint, or past the current one) counts as off
+        course too: point_to_line_distance is then infinite.
         """
         return (
             point_to_line_distance(self.previous_waypoint, self.current_waypoint, location)
@@ -355,7 +448,8 @@ class Mission:
         )
 
     def _critical_wind_change(self, position: WayPoint, wind_direction: float) -> bool:
-        """Returns whether the wind conditions have changed critically."""
+        """Whether the wind has shifted so that the bearing to the current waypoint is unsailable
+        (closer to the wind than min_tack_angle)."""
         if wind_direction is None:
             # Not enough measurements yet, use latest measurement
             return False  # or use the latest measurement from environment
@@ -364,7 +458,7 @@ class Mission:
         )
 
     def _log(self, message: str) -> None:
-        """Logs a message if a logger is provided."""
+        """Log at info level, or print without a logger."""
         if self.logger:
             self.logger.info(message)
         else:
@@ -434,14 +528,16 @@ if __name__ == "__main__":  # pragma: no cover
             c="purple",
         )
 
-        plt.plot([location[0] for location in all_locations], [location[1] for location in all_locations])
+        plt.plot([location[0] for location in all_locations],
+                 [location[1] for location in all_locations])
         plt.xlim(x_min, x_max)
         plt.ylim(y_min, y_max)
 
         plt.savefig(file_name)
         plt.close()
 
-    plot_mission(waypoints, hard_waypoints, soft_waypoints, location, wind_direction, wind_speed, "mission.png")
+    plot_mission(waypoints, hard_waypoints, soft_waypoints, location, wind_direction, wind_speed,
+                 "mission.png")
 
     # change wind to 45 degrees
     wind_direction = 45
@@ -450,7 +546,8 @@ if __name__ == "__main__":  # pragma: no cover
     waypoints = mission.route
     hard_waypoints = [waypoint for waypoint in waypoints if not waypoint.is_soft]
     soft_waypoints = [waypoint for waypoint in waypoints if waypoint.is_soft]
-    plot_mission(waypoints, hard_waypoints, soft_waypoints, location, wind_direction, wind_speed, "mission_plot_45.png")
+    plot_mission(waypoints, hard_waypoints, soft_waypoints, location, wind_direction, wind_speed,
+                 "mission_plot_45.png")
 
     for i in range(10):
         # sample a location close to the current location

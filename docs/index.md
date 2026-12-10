@@ -18,7 +18,7 @@ flowchart LR
     end
     bot -- simulator protocol --> unity
     gym -- simulator protocol --> unity
-    ros -- sim_bridge_node --> unity
+    ros -- protocol_bridge_node --> unity
     ros -- simulation_node --> mujoco
 ```
 
@@ -48,7 +48,7 @@ also the interface your own bot programs against.
 | Where | What |
 |---|---|
 | `src/sim_protocol` | The protocol in Python: client, message models, course and land helpers, Gymnasium environment, starter bot. No ROS needed. |
-| `src/sim_bridge` | `sim_bridge_node`: a protocol simulator (Unity) in place of the MuJoCo simulation node, so the ROS stack sails it unchanged. |
+| `src/protocol_bridge` | `protocol_bridge_node`: a protocol simulator (Unity) in place of the MuJoCo simulation node, so the ROS stack sails it unchanged. |
 | `src/graph_route_planner`, `src/route_follower`, `src/controller` | The navigation stack. |
 | `src/simulation` | The MuJoCo simulator and its ROS node. |
 | `scenarios/`, `maps/` | Races and the water they are sailed on, including Unity's maps exported from the game. |

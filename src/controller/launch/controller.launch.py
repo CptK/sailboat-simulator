@@ -20,7 +20,7 @@ def generate_launch_description():
     use_sim_time_arg = DeclareLaunchArgument('use_sim_time', default_value='false')
 
     # A parameter file for the simulated boat, over parameters.yaml (launch_graph.py
-    # sim:=unity passes src/sim_bridge/resource/unity_profile.yaml). The default
+    # sim:=unity passes src/protocol_bridge/resource/unity_profile.yaml). The default
     # is parameters.yaml itself: nothing changes.
     profile_arg = DeclareLaunchArgument('profile', default_value=parameters_file)
 

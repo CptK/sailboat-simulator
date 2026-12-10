@@ -45,8 +45,9 @@ def on_config(config):
     GENERATED.clear()
     GENERATED.update(pages)
     titles = [next(iter(item)) if isinstance(item, dict) else None for item in config.nav]
-    if "Reference" in titles:
-        config.nav[titles.index("Reference")]["Reference"].extend(other_api)   # sim_protocol API
+    for section, entries in other_api.items():       # e.g. the sim_protocol API under Reference
+        if section in titles:
+            config.nav[titles.index(section)][section].extend(entries)
     at = titles.index("Reference") + 1 if "Reference" in titles else len(config.nav)
     config.nav.insert(at, {"ROS system": nav})
     return config

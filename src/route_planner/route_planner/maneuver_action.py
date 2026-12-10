@@ -1,27 +1,38 @@
-"""Module for defining the maneuver actions for the sailboat."""
+"""Tacks and jibes, turned in steps: each step commands a heading a little further round.
+
+A maneuver turns from the current heading to a target heading in steps of heading_step_size
+degrees, through the wind (a tack) or away from it (a jibe). Each command overshoots its step
+by (command_step_size_multiplier - 1) steps, so the boat keeps turning; the next step is
+commanded once the boat is within heading_tolerance of the current one. Call step() with the
+boat's heading every control step, and steer what it returns until it returns None.
+
+route_follower's maneuver_action started as a copy of this one but commands the target heading
+directly: the ramp was too gentle to carry the bow through the wind.
+
+```python
+from route_planner.maneuver_action import TackManeuver
+
+tack = TackManeuver(target_heading=310.0, current_heading=50.0, heading_step_size=10.0,
+                    wind_direction=0.0, command_step_size_multiplier=1.5, heading_tolerance=2.0)
+command = tack.step(50.0)       # 35.0: the first step of 10 degrees, overshot by 5
+```
+"""
 
 from abc import ABC
 from abc import abstractmethod
 
 
 class ManeuverAction(ABC):
-    """Base class for defining a maneuver action for the sailboat.
+    """A turn from one heading to another in steps; subclasses choose the direction.
 
-    This class is responsible for determining the next command to be sent to the sailboat
-    to achieve a specific maneuver. It is designed to be used in a state machine to
-    determine the next action to take.
-
-    Attributes:
-        target_heading: The target heading to reach.
-        current_heading: The current heading of the sailboat.
-        heading_step_size: The step size to take when turning the sailboat.
-        command_step_size_multiplier: The multiplier to amplify the command step size.
-        heading_tolerance: The tolerance for reaching the target heading.
-        last_step_heading: The heading at the last step.
-        current_step_heading: The heading at the current step.
-        complete: A flag indicating if the maneuver is complete.
-        clockwise: A flag indicating if the sailboat should turn clockwise.
-        current_command: The current command to be sent to the sailboat.
+    Args:
+        target_heading: The heading to end on, compass degrees.
+        current_heading: The boat's heading now.
+        heading_step_size: Degrees per step.
+        wind_direction: Where the wind blows from.
+        command_step_size_multiplier: Each command overshoots its step by (multiplier - 1)
+            steps.
+        heading_tolerance: Degrees within which a step, or the target, counts as reached.
     """
 
     def __init__(
@@ -33,16 +44,6 @@ class ManeuverAction(ABC):
         command_step_size_multiplier: float,
         heading_tolerance: float,
     ) -> None:
-        """Initialize the maneuver action with the required parameters
-
-        Args:
-            target_heading: The target heading to reach.
-            current_heading: The current heading of the sailboat.
-            heading_step_size: The step size to take when turning the sailboat.
-            wind_direction: The direction of the wind.
-            command_step_size_multiplier: The multiplier to amplify the command step size.
-            heading_tolerance: The tolerance for reaching the target heading.
-        """
         self._target_heading: float = target_heading
         self._current_heading: float = current_heading
         self._heading_step_size: float = heading_step_size
@@ -61,7 +62,11 @@ class ManeuverAction(ABC):
         self._current_command: float = self._calculate_next_command()
 
     def step(self, current_heading: float) -> float | None:
-        """Update the current heading and compute the next command."""
+        """The heading to command now; None once the maneuver is complete.
+
+        Args:
+            current_heading: The boat's heading, compass degrees.
+        """
         if self._complete:
             return None
 
@@ -77,7 +82,7 @@ class ManeuverAction(ABC):
 
     @abstractmethod
     def is_stuck(self, current_heading: float) -> bool:  # pragma: no cover
-        """Check if the maneuver is stuck."""
+        """Whether the maneuver has failed and should be replaced (by a jibe)."""
         pass
 
     def _has_reached_current_step(self) -> bool:
@@ -134,7 +139,7 @@ class ManeuverAction(ABC):
         return (base_heading - amplification) % 360
 
     def _get_current_command(self) -> float:
-        """Return the active command; if at target, simply return target."""
+        """The active command; the target once the last step is reached. Unused."""
         if self._current_step_heading == self._target_heading:
             return self._target_heading
         return self._amplify_command(self._current_step_heading)
@@ -220,7 +225,11 @@ class ManeuverAction(ABC):
 
 
 class TackManeuver(ManeuverAction):
-    """Class for defining a tack maneuver for the sailboat."""
+    """A turn through the wind, the short way round.
+
+    Stuck once max_steps_to_cross_wind steps have passed with the wind still on the side it
+    started on. The other arguments are as for ManeuverAction.
+    """
 
     def __init__(
         self,
@@ -232,17 +241,6 @@ class TackManeuver(ManeuverAction):
         heading_tolerance: float,
         max_steps_to_cross_wind: int = 40,
     ) -> None:
-        """Initialize the tack maneuver with the required parameters
-
-        Args:
-            target_heading: The target heading to reach.
-            current_heading: The current heading of the sailboat.
-            heading_step_size: The step size to take when turning the sailboat.
-            wind_direction: The direction of the wind.
-            command_step_size_multiplier: The multiplier to amplify the command step size.
-            heading_tolerance: The tolerance for reaching the target heading.
-            max_steps_to_cross_wind: The maximum number of steps to cross the wind.
-        """
         super().__init__(
             target_heading,
             current_heading,
@@ -257,11 +255,12 @@ class TackManeuver(ManeuverAction):
         self._started_on_port = self._is_on_port_tack(current_heading)
 
     def step(self, current_heading: float) -> float | None:
+        """As ManeuverAction.step, counting the steps."""
         self._steps_taken += 1
         return super().step(current_heading)
 
     def is_stuck(self, current_heading: float) -> bool:
-        """Check if the maneuver is stuck"""
+        """Whether the bow has not crossed the wind after max_steps_to_cross_wind steps."""
         # Check if we're still on the same tack we started on
         still_on_same_tack = self._is_on_port_tack(current_heading) == self._started_on_port
 
@@ -269,22 +268,25 @@ class TackManeuver(ManeuverAction):
         return still_on_same_tack and self._steps_taken >= self._max_steps_to_cross_wind
 
     def _is_on_port_tack(self, heading: float) -> bool:
-        """Returns True if wind is coming from port side"""
+        """Whether the wind comes from port at this heading."""
         wind_angle = (self._wind_direction - heading) % 360
         return wind_angle > 180
 
     def _turn_clockwise(self) -> bool:
+        """The short way round to the target."""
         diff = (self._target_heading - self._current_heading) % 360
         diff = diff - 360 if diff > 180 else diff
         return diff > 0
 
 
 class JibeManeuver(ManeuverAction):
-    """Class for defining a jibe maneuver for the sailboat."""
+    """A turn away from the wind, stern through it; arguments as for ManeuverAction."""
 
-    def is_stuck(self, current_heading):
+    def is_stuck(self, current_heading: float) -> bool:
+        """Never: a jibe always comes round."""
         return False
 
-    def _turn_clockwise(self):
+    def _turn_clockwise(self) -> bool:
+        """Away from the wind: clockwise if it comes from port."""
         current_wind_angle = (self._current_heading - self._wind_direction) % 360
         return current_wind_angle < 180

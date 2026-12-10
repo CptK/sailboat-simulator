@@ -31,10 +31,46 @@ scaled (to shrink a real archipelago into something a small boat can sail
 through), simplified and stripped of tiny islands. `load_map` applies those
 options from the map catalog (maps/catalog.yaml), so every consumer that loads
 a map by name sees exactly the same geometry.
+
+Maps exported from another simulator (Unity's, via the protocol) come as GeoJSON already in local
+metres, with each feature marked water or land; `load_geojson` reads those without projecting.
+
+## Using a map
+
+```python
+from graph_route_planner.map_loader import load_map
+
+sail_map = load_map("landgraben")        # a catalog name, a file in maps/, or a path
+water = sail_map.component_for((-45.0, -14.0))   # the water body around a start point (or None)
+lon, lat = sail_map.to_lonlat(-45.0, -14.0)       # back to geographic coordinates
+```
+
+## Adding a map
+
+Put the KML (or GeoJSON) file in `maps/` and give it an entry in `maps/catalog.yaml`; the name
+of the entry is what scenarios (`map: my_lake`), launch files (`map:=my_lake`) and `load_map`
+use:
+
+```yaml
+my_lake:
+  file: MyLake.kml
+  description: What it is and how big
+  scale: 2                 # optional: multiply real distances (0.02 = 1:50)
+  crop: [8.65, 49.87, 8.66, 49.88]   # optional: [lon_min, lat_min, lon_max, lat_max]
+  simplify: 0.5            # optional: drop coastline detail below this (m, after scaling)
+  min_area: 3.0            # optional: drop islands below this (m², after scaling)
+```
+
+A hand-drawn map is one or more polygons, e.g. drawn in Google Earth: the outline of the water,
+then each island inside it. Look at the result with `python scripts/render_maps.py my_lake`.
+The maps directory is the `sail_maps` package; an installed workspace reads its installed copy,
+so rebuild it after adding a file (`colcon build --packages-select sail_maps`), unless
+`SAIL_MAPS_DIR` points at the repository's `maps/`.
 """
 
 import math
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -47,9 +83,12 @@ from shapely.ops import linemerge, polygonize, unary_union
 from graph_route_planner.geometry import component_containing, polygons_of
 
 # WGS84 ellipsoid
-_A  = 6378137.0                 # semi-major axis (m)
-_F  = 1 / 298.257223563         # flattening
-_E2 = _F * (2 - _F)             # first eccentricity squared
+_A: float = 6378137.0
+"""WGS84 semi-major axis (m)."""
+_F: float = 1 / 298.257223563
+"""WGS84 flattening."""
+_E2: float = _F * (2 - _F)
+"""WGS84 first eccentricity squared."""
 
 
 @dataclass
@@ -57,11 +96,19 @@ class Feature:
     """One polygon as it was drawn, kept for labelling and debugging."""
 
     name: str
+    """The placemark's name in the KML (or a generated one, e.g. "sea", "coast")."""
     polygon: Polygon
-    depth: int          # 0 = outermost; even = water, odd = land
+    """The polygon in local metres."""
+    depth: int
+    """How many other polygons contain it; even = water, odd = land.
+
+    Nesting can go as deep as the map needs: a lake (0, water) with an island (1, land) that has a
+    pond on it (2, water) with a rock in the pond (3, land).
+    """
 
     @property
     def is_water(self) -> bool:
+        """True for water (even depth), False for land."""
         return self.depth % 2 == 0
 
 
@@ -70,10 +117,15 @@ class SailMap:
     """A map in local metric coordinates, plus the projection back to lon/lat."""
 
     name: str
-    water: MultiPolygon                        # navigable bodies; holes are land
-    origin: tuple[float, float] = (0.0, 0.0)   # (lon, lat) of local (0, 0)
+    """The catalog name, or the file name without extension."""
+    water: MultiPolygon
+    """Every navigable body of water, disjoint; land inside one is a hole in it."""
+    origin: tuple[float, float] = (0.0, 0.0)
+    """(lon, lat) of local (0, 0). (0, 0) for GeoJSON maps, which have no geographic position."""
     features: list[Feature] = field(default_factory=list)
-    scale: float = 1.0                         # local metres per real metre
+    """The polygons the map was built from, for labels and debugging."""
+    scale: float = 1.0
+    """Local metres per real metre (the catalog's scale)."""
 
     @property
     def components(self) -> list[Polygon]:
@@ -128,7 +180,9 @@ def _parse_coords(text: str) -> list[tuple[float, float]]:
     return points
 
 
-def _parse_placemarks(path: Path) -> list[tuple[str, list, list]]:
+def _parse_placemarks(
+    path: Path,
+) -> list[tuple[str, list[tuple[float, float]], list[list[tuple[float, float]]]]]:
     """
     Extract (name, outer_ring, inner_rings) for every polygon in the file.
 
@@ -221,7 +275,8 @@ def build_water(features: list[Feature]) -> MultiPolygon:
 def _is_osm_coastline(root: ET.Element) -> bool:
     """Whether a KML is an OpenStreetMap coastline export (natural=coastline)."""
     for data in root.iterfind(".//{*}Data"):
-        if data.get("name") == "natural" and (data.findtext("{*}value") or "").strip() == "coastline":
+        value = (data.findtext("{*}value") or "").strip()
+        if data.get("name") == "natural" and value == "coastline":
             return True
     return False
 
@@ -236,16 +291,18 @@ def _parse_linestrings(root: ET.Element) -> list[list[tuple[float, float]]]:
     return lines
 
 
-#: Distance (real metres) either side of a coastline at which points are
-#: sampled to decide which side is land. Small against any real channel, large
-#: against the floating-point noise of the projection.
-_SIDE_PROBE_M = 0.5
+_SIDE_PROBE_M: float = 0.5
+"""Distance (real metres) either side of a coastline at which to probe which side is land.
+
+Small against any real channel, large against the projection's floating-point noise.
+"""
 
 
 def _coastline_features(polygons: list[tuple[str, Polygon]],
                         lines: list[LineString],
                         area: Polygon,
-                        to_lonlat=lambda x, y: (x, y)) -> list[Feature]:
+                        to_lonlat: Callable[[float, float], tuple[float, float]] = (
+                            lambda x, y: (x, y))) -> list[Feature]:
     """Turn an OSM coastline export into features: the sea and its land.
 
     Args:
@@ -413,7 +470,8 @@ def load_kml(path: str | Path, name: str | None = None, *, scale: float = 1.0,
         lat0 = (min(all_lats) + max(all_lats)) / 2
     m_lon, m_lat = _metres_per_degree(lat0)
 
-    def project(ring: list) -> list:
+    def project(ring: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        """(lon, lat) degrees to local (east, north) metres, before scaling."""
         return [((lon - lon0) * m_lon, (lat - lat0) * m_lat) for lon, lat in ring]
 
     named: list[tuple[str, Polygon]] = []
@@ -455,11 +513,11 @@ def load_kml(path: str | Path, name: str | None = None, *, scale: float = 1.0,
     )
 
 
-#: The catalog of named maps, in the maps directory.
-CATALOG_FILE = "catalog.yaml"
+CATALOG_FILE: str = "catalog.yaml"
+"""The catalog of named maps, in the maps directory."""
 
-#: Options a catalog entry may set, passed on to `load_kml`.
-_MAP_OPTIONS = ("scale", "crop", "simplify", "min_area")
+_MAP_OPTIONS: tuple[str, ...] = ("scale", "crop", "simplify", "min_area")
+"""Options a catalog entry may set, passed on to `load_kml`."""
 
 
 def load_catalog(maps_dir: str | Path | None = None) -> dict[str, dict]:
@@ -504,6 +562,7 @@ def resolve_map(spec: str | Path, maps_dir: str | Path | None = None) -> tuple[P
             f"repository's maps/ directory.")
 
     def options(entry: dict) -> dict:
+        """The entry's load options, as keyword arguments for `load_kml`."""
         return {k: (tuple(entry[k]) if k == "crop" else entry[k])
                 for k in _MAP_OPTIONS if entry.get(k) is not None}
 
@@ -541,13 +600,13 @@ def load_map(spec: str | Path, maps_dir: str | Path | None = None) -> SailMap:
 
 
 def load_geojson(path: str | Path, name: str | None = None) -> SailMap:
-    """Load a map drawn in local metres: a GeoJSON FeatureCollection, as sim_protocol.land writes it.
+    """Load a map drawn in local metres: a GeoJSON FeatureCollection.
 
-    Coordinates are (east, north) metres in the frame the scenarios use, not
-    lon/lat; each feature's ``properties.kind`` is ``"water"`` or ``"land"``.
-    The water is the union of the water features minus every land feature.
-    This is how maps exported from another simulator (Unity's, via the
-    protocol's ``loaded.land``) reach the planner.
+    The format is the one sim_protocol.land writes. Coordinates are (east, north) metres in the
+    frame the scenarios use, not lon/lat; each feature's ``properties.kind`` is ``"water"`` or
+    ``"land"``. The water is the union of the water features minus every land feature. This is
+    how maps exported from another simulator (Unity's, via the protocol's ``loaded.land``) reach
+    the planner.
     """
     import json
 
@@ -564,7 +623,8 @@ def load_geojson(path: str | Path, name: str | None = None) -> SailMap:
             raise ValueError(f"{path}: feature {k}: kind must be water or land, not {kind!r}")
         geom = shape(item["geometry"])
         for poly in polygons_of(geom):
-            features.append(Feature(props.get("name", f"{kind} {k}"), poly, 0 if kind == "water" else 1))
+            depth = 0 if kind == "water" else 1
+            features.append(Feature(props.get("name", f"{kind} {k}"), poly, depth))
             (water_parts if kind == "water" else land_parts).append(poly)
     if not water_parts:
         raise ValueError(f"{path}: no water feature")

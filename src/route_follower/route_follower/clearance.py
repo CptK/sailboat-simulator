@@ -1,7 +1,21 @@
-"""How far the boat can sail on a bearing before it gets too close to land.
+"""How far the boat can sail on a bearing before it gets too close to land, and whether it can turn.
 
-The follower uses this to look ahead along the heading it is about to command
-and, if that runs onto land, to pick the nearest heading that does not.
+The follower uses this in two ways:
+
+- **Looking ahead** (`Clearance`, `choose_heading`): along the heading it is about to command, and,
+  if that runs onto land, picking the nearest heading that does not.
+- **Room to turn** (`TurnModel`, `path_clearance`, `turn_angle`): predicting where the boat goes
+  during a tack or jibe, to start one only where it stays clear of land.
+
+```python
+from graph_route_planner.map_loader import load_map
+
+clearance = Clearance(load_map("landgraben").water, clearance=1.5)
+clearance.free_distance(0.0, -60.0, bearing=180.0, max_distance=50.0)   # 26.2 m clear
+choice = choose_heading(clearance, 0.0, -60.0, desired=180.0, wind_direction=0.0,
+                        no_go_angle=45.0, lookahead=30.0, current_heading=180.0)
+choice.heading, choice.reason   # 200.0, "land 26.2 m ahead on 180°: correcting to 200°"
+```
 
 Distances are measured to land grown by a clearance (the hull's half-width plus
 a buffer), not to the planner's shore margin. Planned legs run along the edge
@@ -18,11 +32,12 @@ from dataclasses import dataclass
 import numpy as np
 import shapely
 from shapely.geometry import LineString, Point
+from shapely.geometry.base import BaseGeometry
 from shapely.prepared import prep
 from shapely.strtree import STRtree
 
 
-def _segments(geometry) -> list[LineString]:
+def _segments(geometry: BaseGeometry) -> list[LineString]:
     """Every edge of a (multi)polygon's rings, as two-point LineStrings."""
     segments = []
     polygons = getattr(geometry, "geoms", [geometry])
@@ -38,13 +53,14 @@ def _segments(geometry) -> list[LineString]:
 class _Shore:
     """A shoreline indexed for fast ray casting."""
 
-    def __init__(self, water):
+    def __init__(self, water: BaseGeometry) -> None:
         self.water = water
         self.prepared = prep(water) if not water.is_empty else None
         self.segments = _segments(water)
         self.tree = STRtree(self.segments) if self.segments else None
 
     def contains(self, point: Point) -> bool:
+        """Whether the point is on the water (strictly inside)."""
         return self.prepared is not None and self.prepared.contains(point)
 
     def first_hit(self, ray: LineString, origin: Point) -> float | None:
@@ -60,23 +76,19 @@ class _Shore:
 
 @dataclass(frozen=True)
 class HeadingChoice:
-    """The outcome of a clearance check.
-
-    Attributes:
-        heading: The heading to steer, compass degrees.
-        overridden: True if it is not the heading that was asked for.
-        free_distance: Clear water ahead on that heading, metres (capped at
-            the look-ahead distance).
-        kind: What the override does: "correct" (same tack), "change tack" or
-            "open water" (nothing clear); empty if not overridden.
-        reason: Why it was overridden, for the log; empty if it was not.
-    """
+    """The outcome of a clearance check: the heading to steer, and why."""
 
     heading: float
+    """The heading to steer, compass degrees."""
     overridden: bool
+    """True if it is not the heading that was asked for."""
     free_distance: float
+    """Clear water ahead on that heading, metres (capped at the look-ahead distance)."""
     kind: str = ""
+    """What the override does: "correct" (same tack), "change tack" or "open water" (nothing
+    clear); empty if not overridden."""
     reason: str = ""
+    """Why it was overridden, for the log; empty if it was not."""
 
 
 class Clearance:
@@ -87,8 +99,9 @@ class Clearance:
         clearance: How close to land the boat's reference point may come.
     """
 
-    def __init__(self, water, clearance: float):
-        self.clearance = clearance
+    def __init__(self, water: BaseGeometry, clearance: float) -> None:
+        self.clearance: float = clearance
+        """How close to land the boat's reference point may come, metres."""
         self._raw = _Shore(water)
         self._safe = _Shore(water.buffer(-clearance)) if clearance > 0 else self._raw
 
@@ -111,6 +124,9 @@ class Clearance:
             east, north: Start of the ray, local metres.
             bearing: Compass degrees, 0 = north, clockwise.
             max_distance: Look no further than this.
+
+        Returns:
+            Metres of clear water, at most max_distance; 0 on land.
         """
         origin = Point(east, north)
         shore = self._safe if self._safe.contains(origin) else self._raw
@@ -123,10 +139,12 @@ class Clearance:
         return max_distance if hit is None else min(hit, max_distance)
 
 
-#: Largest turn away from the desired heading that still counts as a correction
-#: worth staying on this tack for. Beyond it, bearing away further is worse than
-#: tacking: in a channel, it means running back the way the boat came.
 MAX_SAME_TACK_CORRECTION = 60.0
+"""Largest turn away from the desired heading, degrees, still worth staying on this tack for.
+
+Beyond it, bearing away further is worse than tacking: in a channel, it means running back the
+way the boat came.
+"""
 
 
 def _angle_diff(a: float, b: float) -> float:
@@ -167,6 +185,9 @@ def choose_heading(clearance: Clearance, east: float, north: float, desired: flo
         current_heading: The boat's heading now, to tell which tack it is on.
         drift: Course over ground minus heading, degrees.
         search_step: Spacing of the candidate headings, degrees.
+
+    Returns:
+        The heading to steer, whether it overrides the desired one, and why.
     """
     def free(h: float) -> float:
         return clearance.free_distance(east, north, (h + drift) % 360.0, lookahead)
@@ -219,21 +240,20 @@ class TurnModel:
     and the controller builds the turn — so the boat carries on along its old
     course, then comes round quickly. Its mean error against those tracks was
     about 1.4 m (worst 2.9 m), which is what `buffer` is for.
-
-    Attributes:
-        delay: Seconds the boat holds its old course after the turn is ordered.
-        rate: Turn rate once turning, degrees per second.
-        settle: Seconds of sailing on the new heading included after the turn.
-        buffer: Extra distance from land the predicted path must keep, on top
-            of the hull clearance, for the model's error.
-        min_speed: Speed assumed for a boat moving slower, m/s.
     """
 
     delay: float = 1.5
+    """Seconds the boat holds its old course after the turn is ordered."""
     rate: float = 60.0
+    """Turn rate once turning, degrees per second."""
     settle: float = 2.0
+    """Seconds of sailing on the new heading included after the turn."""
     buffer: float = 1.5
+    """Extra distance from land, metres, the predicted path must keep on top of the hull
+    clearance, for the model's error. The model itself does not use it; the node builds a
+    stricter Clearance from it."""
     min_speed: float = 0.5
+    """Speed assumed for a boat moving slower, m/s."""
 
     def path(self, east: float, north: float, heading: float, turn: float,
              speed: float, dt: float = 0.2) -> list[tuple[float, float]]:
@@ -273,6 +293,10 @@ def path_clearance(clearances: list[Clearance], points: list[tuple[float, float]
     Args:
         clearances: Clearance models, strictest (largest clearance) first.
         points: The path.
+
+    Returns:
+        Whether the path stays clear by the strictest clearance the start can meet; False if the
+        start meets none (it is on land).
     """
     start = Point(points[0])
     for clearance in clearances:
@@ -287,6 +311,15 @@ def turn_angle(current: float, target: float, wind_direction: float, jibe: bool)
 
     A tack turns the short way. A jibe turns away from the wind, which is the
     long way round when the short way would cross it.
+
+    Args:
+        current: The heading now, degrees.
+        target: The heading to turn onto, degrees.
+        wind_direction: The direction the wind blows from, degrees.
+        jibe: True for a jibe, False for a tack.
+
+    Returns:
+        Degrees, positive clockwise; more than 180 in magnitude for a jibe the long way round.
     """
     short = (target - current + 180.0) % 360.0 - 180.0
     if not jibe:

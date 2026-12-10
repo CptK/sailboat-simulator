@@ -1,18 +1,28 @@
-"""A synchronous client for the simulator protocol (docs/sim_protocol.md).
+"""A synchronous client for the simulator protocol.
 
-    from sim_protocol import SimClient
+```python
+from sim_protocol import SimClient
 
-    with SimClient("ws://127.0.0.1:8765") as sim:          # connects and says hello
-        sim.load("sprint", boats=["blue"])                  # a scenario built into the simulator
-        obs = sim.reset(seed=7)
-        while not obs.boats["blue"].race.finished:
-            obs = sim.step(0.2, {"blue": (5.0, 60.0)})      # rudder, sail in degrees
+with SimClient("ws://127.0.0.1:8765") as sim:          # connects and says hello
+    sim.load("sprint", boats=["blue"])                  # a scenario built into the simulator
+    obs = sim.reset(seed=7)
+    while not obs.boats["blue"].race.finished:
+        obs = sim.step(0.2, {"blue": (5.0, 60.0)})      # rudder, sail in degrees
+```
 
-Every message sent is built from the protocol's models and every message
-received is validated by them. An `error` from the simulator is raised as
-`SimError` with its `code`. A background thread reads the connection, so in
-real time the simulator's own `observe` and `event` messages are kept as they
-arrive (`latest_observation`, `wait_observation`, `poll_events`).
+Every message sent is built from the protocol's models and every message received is validated
+by them. An `error` from the simulator is raised as SimError with its `code`; the session goes
+on. A background thread reads the connection, so in real time the simulator's own `observe` and
+`event` messages are kept as they arrive (latest_observation, wait_observation, poll_events).
+
+## Scenarios
+
+`load` takes a name the simulator knows ("sprint"), a scenario file, a name of a file in this
+repository's scenarios/, or a dict. Files and dicts are checked here first, with the scenario
+module's checks (check_scenario), and sent inline; a scenario that fails raises
+SimError("invalid_scenario") and is not sent. Positions are checked against the map only when it
+is in maps/catalog.yaml and shapely is installed. A scenario's sensors, chart and instruction are
+not sent: the client keeps them as `sensor_profile`.
 """
 
 from __future__ import annotations
@@ -29,6 +39,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from typing import TYPE_CHECKING
+
 from pydantic import ValidationError
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as ws_connect
@@ -40,45 +52,69 @@ from sim_protocol.messages import (
     PROTOCOL_VERSION, Act, Action, BoatSpec, Error, Event, EventMessage, Hello, Image, Load,
     Loaded, Observation, Observe, Ok, Render, Reset, SimHello, Step, parse_sim, version_compatible)
 
+if TYPE_CHECKING:
+    import numpy as np
+    from PIL import Image as PILImage
+
 __all__ = ["SimClient", "SimError", "ProtocolViolation", "SimConnectionClosed", "DEFAULT_URL",
            "ActionLike", "image_bytes", "image_array", "image_pil", "check_scenario"]
 
 log = logging.getLogger(__name__)
 
 DEFAULT_URL = "ws://127.0.0.1:8765"
+"""Where a simulator listens by default."""
 CLIENT_NAME = f"sim_protocol-python/{PROTOCOL_VERSION}"
+"""The name the client gives in hello."""
 
-#: An action for one boat: an Action, {"rudder": .., "sail": ..}, or (rudder, sail) in degrees.
 ActionLike = Action | Mapping[str, float | None] | tuple[float | None, float | None]
+"""An action for one boat: an Action, {"rudder": .., "sail": ..}, or (rudder, sail) in degrees."""
 
 
 class SimError(Exception):
-    """The simulator answered `error`; `code` is the protocol's error code (e.g. "bad_request").
+    """The simulator answered `error`.
 
     Also raised on the client side with the protocol's codes where the client
     finds the problem first: "version_mismatch" when the simulator speaks
     another version, "invalid_scenario" when a scenario fails its checks.
+
+    Args:
+        code: The protocol's error code, e.g. "bad_request".
+        message: Why, in words.
+        request: The request it answers, as sent; None when unsolicited.
     """
 
-    def __init__(self, code: str, message: str, request: dict | None = None):
+    def __init__(self, code: str, message: str, request: dict | None = None) -> None:
         super().__init__(f"{code}: {message}")
-        self.code = code
-        self.message = message
-        self.request = request          # the request it answers, as sent (None: unsolicited)
+        self.code: str = code
+        """The protocol's error code, e.g. "bad_request"."""
+        self.message: str = message
+        """Why, in words."""
+        self.request: dict | None = request
+        """The request it answers, as sent; None when unsolicited."""
 
 
 class ProtocolViolation(SimError):
-    """The simulator sent something the protocol does not allow (invalid message, reply out of order)."""
+    """The simulator sent something the protocol does not allow: an invalid message, or a reply
+    out of order. Its code is "protocol_violation".
 
-    def __init__(self, message: str, raw: Any = None):
+    Args:
+        message: What was wrong.
+        raw: What was received.
+    """
+
+    def __init__(self, message: str, raw: Any = None) -> None:
         super().__init__("protocol_violation", message)
-        self.raw = raw
+        self.raw: Any = raw
+        """What was received."""
 
 
 class SimConnectionClosed(SimError):
-    """The connection is closed (by the simulator, the network, or `close`)."""
+    """The connection is closed (by the simulator, the network, or `close`).
 
-    def __init__(self, message: str = "the connection is closed"):
+    Its code is "connection_closed".
+    """
+
+    def __init__(self, message: str = "the connection is closed") -> None:
         super().__init__("connection_closed", message)
 
 
@@ -89,8 +125,12 @@ def image_bytes(image: Image) -> bytes:
     return base64.b64decode(image.data)
 
 
-def image_pil(image: Image):
-    """A `render` reply as a PIL image (RGB). Needs pillow (pip install 'sim-protocol[images]')."""
+def image_pil(image: Image) -> PILImage.Image:
+    """A `render` reply as a PIL image (RGB).
+
+    Raises:
+        ImportError: pillow is not installed (pip install 'sim-protocol[images]').
+    """
     try:
         from PIL import Image as PILImage
     except ImportError as err:
@@ -98,8 +138,12 @@ def image_pil(image: Image):
     return PILImage.open(io.BytesIO(image_bytes(image))).convert("RGB")
 
 
-def image_array(image: Image):
-    """A `render` reply as a numpy array, shape (height, width, 3), dtype uint8, RGB."""
+def image_array(image: Image) -> np.ndarray:
+    """A `render` reply as a numpy array, shape (height, width, 3), dtype uint8, RGB.
+
+    Raises:
+        ImportError: pillow is not installed.
+    """
     import numpy as np
 
     return np.asarray(image_pil(image), dtype=np.uint8)
@@ -107,7 +151,7 @@ def image_array(image: Image):
 
 # ── scenarios ────────────────────────────────────────────────────────────────
 
-def _clean(value):
+def _clean(value: Any) -> Any:
     """YAML data made JSON-friendly: empty sections (`buoys:` → None) dropped, tuples as lists."""
     if isinstance(value, dict):
         return {str(k): _clean(v) for k, v in value.items() if v is not None}
@@ -120,15 +164,23 @@ def check_scenario(data: dict, name: str = "inline", path: Path | None = None,
                    check_map: bool | None = None) -> scenario_format.Scenario:
     """Run the checks of the scenario format on scenario data, as the navigation stack does.
 
-    Structure and course always (``sim_protocol.scenario.parse_scenario``).
-    Positions on water (``check_positions``) when the map is known here, i.e.
-    this repository's map code and shapely are available and the map is in
-    maps/catalog.yaml; maps only a simulator knows (Unity's "sprint") are
-    checked by that simulator. ``check_map=True`` makes an unknown map an
-    error, False skips the position check.
+    Structure and course always (``sim_protocol.scenario.parse_scenario``). Positions on water
+    (``check_positions``) when the map is known here: this repository's map code and shapely are
+    available and the map is in maps/catalog.yaml. Maps only a simulator knows are checked by
+    that simulator. Warnings (a via point close to land) are issued as Python warnings.
+
+    Args:
+        data: The scenario, as its YAML gives it.
+        name: Its name, for messages.
+        path: Its file, for messages.
+        check_map: True makes a map not known here an error; False skips the position check;
+            None checks positions when it can.
+
+    Returns:
+        The parsed scenario.
 
     Raises:
-        SimError: code "invalid_scenario", with the checker's message.
+        SimError: Code "invalid_scenario", with the checker's message.
     """
     try:
         parsed = scenario_format.parse_scenario(data, name, path)
@@ -139,8 +191,9 @@ def check_scenario(data: dict, name: str = "inline", path: Path | None = None,
     known = scenario_format.local_maps()
     if known is None or parsed.map not in known:
         if check_map:
-            raise SimError("invalid_scenario", f"map {parsed.map!r} is not known here, positions not checked "
-                                               f"(known: {sorted(known) if known else 'none'})")
+            raise SimError("invalid_scenario",
+                           f"map {parsed.map!r} is not known here, positions not checked "
+                           f"(known: {sorted(known) if known else 'none'})")
         log.debug("map %r not known locally; positions left to the simulator", parsed.map)
         return parsed
     errors, warns = scenario_format.check_positions(parsed)
@@ -152,13 +205,21 @@ def check_scenario(data: dict, name: str = "inline", path: Path | None = None,
 
 
 def _without_policy(data: dict) -> dict:
-    """Scenario data without sensors, chart and instruction: they are for the harness, not the simulator."""
+    """Scenario data without sensors, chart and instruction: they are the harness's business."""
     return {k: v for k, v in data.items() if k not in POLICY_KEYS}
 
 
-def _scenario_request(scenario, name: str | None,
+def _scenario_request(scenario: Any, name: str | None,
                       check_map: bool | None) -> tuple[str | dict, str | None, SensorProfile]:
-    """What `load` sends: a built-in name as is, a file or dict checked and inline; and the sensor profile."""
+    """What `load` sends, the inline name, and the sensor profile.
+
+    A built-in name goes as is; a file or dict is checked and sent inline.
+
+    Raises:
+        SimError: "invalid_scenario".
+        FileNotFoundError: A path that is not a file.
+        TypeError: Neither a name, a path, a dict nor a Scenario with a file.
+    """
     if isinstance(scenario, scenario_format.Scenario):
         if scenario.path is None:
             raise TypeError("a Scenario object without a file: pass its data as a dict instead")
@@ -166,7 +227,8 @@ def _scenario_request(scenario, name: str | None,
     if isinstance(scenario, (str, Path)):
         path = Path(scenario)
         text = str(scenario)
-        is_file = isinstance(scenario, Path) or text.endswith((".yaml", ".yml")) or "/" in text or path.is_file()
+        is_file = (isinstance(scenario, Path) or text.endswith((".yaml", ".yml"))
+                   or "/" in text or path.is_file())
         if not is_file:
             local = Path(scenario_format.SCENARIOS_DIR) / f"{text}.yaml"
             if not local.is_file():
@@ -187,7 +249,8 @@ def _scenario_request(scenario, name: str | None,
     raise TypeError(f"scenario: a name, a YAML path or a dict, got {type(scenario).__name__}")
 
 
-def _boat_specs(boats) -> list[BoatSpec] | None:
+def _boat_specs(boats: Iterable[str | dict | BoatSpec] | None) -> list[BoatSpec] | None:
+    """Boat ids, dicts or BoatSpecs as BoatSpecs."""
     if boats is None:
         return None
     out = []
@@ -202,51 +265,69 @@ def _boat_specs(boats) -> list[BoatSpec] | None:
 
 
 def _action(a: ActionLike) -> Action:
+    """Any ActionLike as an Action."""
     if isinstance(a, Action):
         return a
     if isinstance(a, Mapping):
         return Action.model_validate(dict(a))
     rudder, sail = a
-    return Action(rudder=None if rudder is None else float(rudder), sail=None if sail is None else float(sail))
+    return Action(rudder=None if rudder is None else float(rudder),
+                  sail=None if sail is None else float(sail))
 
 
 def _actions(actions: Mapping[str, ActionLike] | None) -> dict[str, Action]:
+    """Boat id to ActionLike as boat id to Action."""
     return {str(k): _action(v) for k, v in (actions or {}).items()}
 
 
 # ── the client ───────────────────────────────────────────────────────────────
 
 class SimClient:
-    """One session with a simulator: connect, hello, load, reset, step / act / observe / render, close.
+    """One session with a simulator: connect, hello, load, reset, step / act / observe / render.
+
+    Requests are serialised (one at a time, from any thread). Use as a context manager, or call
+    `close()`.
 
     Args:
-        url: The simulator's WebSocket, by default ws://127.0.0.1:8765.
+        url: The simulator's WebSocket.
         mode: "lockstep" (time advances only in `step`; deterministic) or "realtime".
         client: Name and version for the simulator's logs.
         realtime_factor: Real time only: simulated seconds per wall second.
-        observe_hz: Real time only: how often the simulator sends `observe` on its own (0: only when asked).
+        observe_hz: Real time only: how often the simulator sends `observe` on its own (0: only
+            when asked).
         timeout: Seconds to wait for a reply before raising TimeoutError.
         connect: Connect and say hello now (default); otherwise call `connect()`.
+        max_events: Real time: how many unread events to keep; the oldest are dropped.
 
-    Requests are serialised (one at a time, from any thread). Use as a context
-    manager, or call `close()`.
+    Raises:
+        ConnectionRefusedError: With connect, no simulator listens at url.
+        SimError: With connect, "version_mismatch": the simulator speaks another version.
     """
 
-    def __init__(self, url: str = DEFAULT_URL, *, mode: str = "lockstep", client: str = CLIENT_NAME,
-                 realtime_factor: float = 1.0, observe_hz: float = 0.0, timeout: float = 120.0,
-                 connect: bool = True, max_events: int = 10000):
-        self.url = url
-        self.mode = mode
-        self.client_name = client
-        self.realtime_factor = realtime_factor
-        self.observe_hz = observe_hz
-        self.timeout = timeout
-        self.hello: SimHello | None = None          # the simulator's hello
-        self.loaded: Loaded | None = None           # the last `loaded`
-        self.course: RaceCourse | None = None       # loaded.course and buoys, with geometry helpers
-        #: What the loaded scenario lets a policy know (its sensors, chart, instruction); full for a
-        #: simulator's own scenario. The client itself always receives everything.
+    def __init__(self, url: str = DEFAULT_URL, *, mode: str = "lockstep",
+                 client: str = CLIENT_NAME, realtime_factor: float = 1.0, observe_hz: float = 0.0,
+                 timeout: float = 120.0, connect: bool = True, max_events: int = 10000) -> None:
+        self.url: str = url
+        """The simulator's WebSocket."""
+        self.mode: str = mode
+        """"lockstep" or "realtime"."""
+        self.client_name: str = client
+        """The name given in hello."""
+        self.realtime_factor: float = realtime_factor
+        """Real time: simulated seconds per wall second."""
+        self.observe_hz: float = observe_hz
+        """Real time: how often the simulator sends observe on its own."""
+        self.timeout: float = timeout
+        """Seconds to wait for a reply."""
+        self.hello: SimHello | None = None
+        """The simulator's hello: its name, tick, cameras; None before connecting."""
+        self.loaded: Loaded | None = None
+        """The last `loaded`; None before the first load."""
+        self.course: RaceCourse | None = None
+        """The loaded course and buoys, with geometry helpers; None without a course."""
         self.sensor_profile: SensorProfile = FULL
+        """What the loaded scenario lets a policy know (its sensors, chart, instruction); full for a
+        simulator's own scenario. The client itself always receives everything."""
         self._ws = None
         self._reader: threading.Thread | None = None
         self._replies: queue.Queue = queue.Queue()
@@ -263,7 +344,16 @@ class SimClient:
     # ── connection ──────────────────────────────────────────────────────────
 
     def connect(self) -> SimHello:
-        """Open the connection and exchange `hello`; checks the simulator's protocol version."""
+        """Open the connection and exchange `hello`; checks the simulator's protocol version.
+
+        Returns:
+            The simulator's hello (also in self.hello).
+
+        Raises:
+            RuntimeError: Already connected.
+            ConnectionRefusedError: No simulator listens at url.
+            SimError: "version_mismatch", or the simulator refused the session (a second client).
+        """
         if self._ws is not None:
             raise RuntimeError("already connected")
         try:
@@ -273,20 +363,24 @@ class SimClient:
         except OSError as err:
             raise ConnectionRefusedError(f"no simulator at {self.url} ({err})") from err
         self._closed_reason = None
-        self._reader = threading.Thread(target=self._read_loop, name="sim_protocol-reader", daemon=True)
+        self._reader = threading.Thread(target=self._read_loop, name="sim_protocol-reader",
+                                        daemon=True)
         self._reader.start()
         try:
-            hello = self._request(Hello(id=0, protocol=PROTOCOL_VERSION, client=self.client_name, mode=self.mode,
-                                        realtime_factor=self.realtime_factor, observe_hz=self.observe_hz),
+            hello = self._request(Hello(id=0, protocol=PROTOCOL_VERSION, client=self.client_name,
+                                        mode=self.mode, realtime_factor=self.realtime_factor,
+                                        observe_hz=self.observe_hz),
                                   SimHello)
             if not version_compatible(PROTOCOL_VERSION, hello.protocol):
-                raise SimError("version_mismatch", f"the simulator speaks protocol {hello.protocol}, "
-                                                   f"this client {PROTOCOL_VERSION}")
+                raise SimError("version_mismatch",
+                               f"the simulator speaks protocol {hello.protocol}, "
+                               f"this client {PROTOCOL_VERSION}")
         except BaseException:
             self.close()
             raise
         self.hello = hello
-        log.info("connected to %s %s at %s (%s)", hello.simulator, hello.simulator_version, self.url, self.mode)
+        log.info("connected to %s %s at %s (%s)", hello.simulator, hello.simulator_version,
+                 self.url, self.mode)
         return hello
 
     def close(self) -> None:
@@ -309,12 +403,14 @@ class SimClient:
 
     @property
     def connected(self) -> bool:
+        """Whether the connection is open."""
         return self._ws is not None and self._closed_reason is None
 
     # ── requests ────────────────────────────────────────────────────────────
 
-    def load(self, scenario: str | Path | Mapping[str, Any], *, boats: Iterable[str | dict | BoatSpec] | None = None,
-             seed: int = 0, options: Mapping[str, Any] | None = None, name: str | None = None,
+    def load(self, scenario: str | Path | Mapping[str, Any], *,
+             boats: Iterable[str | dict | BoatSpec] | None = None, seed: int = 0,
+             options: Mapping[str, Any] | None = None, name: str | None = None,
              check_map: bool | None = None) -> Loaded:
         """Load a scenario; `reset` must follow.
 
@@ -332,21 +428,47 @@ class SimClient:
             options: Simulator settings, e.g. {"hazards": False}.
             name: The name of an inline scenario (default: the file's name).
             check_map: See ``check_scenario``.
+
+        Returns:
+            The simulator's answer (also self.loaded); self.course and self.sensor_profile are
+            set from it.
+
+        Raises:
+            SimError: "invalid_scenario" from the checks here, or the simulator's error
+                ("unknown_scenario", "unsupported" for an option, ...).
+            FileNotFoundError: A scenario path that is not a file.
         """
         sent, inline_name, profile = _scenario_request(scenario, name, check_map)
-        loaded = self._request(Load(id=0, scenario=sent, name=inline_name if isinstance(sent, dict) else None,
-                                    seed=seed, boats=_boat_specs(boats), options=dict(options or {})), Loaded)
+        loaded = self._request(Load(id=0, scenario=sent,
+                                    name=inline_name if isinstance(sent, dict) else None,
+                                    seed=seed, boats=_boat_specs(boats),
+                                    options=dict(options or {})), Loaded)
         self.loaded = loaded
         self.course = RaceCourse.from_loaded(loaded)
         self.sensor_profile = profile
         return loaded
 
     def reset(self, seed: int | None = None) -> Observation:
-        """Every boat to its start, the race cleared, time 0. A new `seed` changes the weather."""
+        """Every boat to its start, the race cleared, time 0.
+
+        Args:
+            seed: A new weather seed; None keeps the current one.
+        """
         return self._request(Reset(id=0, seed=seed), Observation)
 
     def step(self, seconds: float, actions: Mapping[str, ActionLike] | None = None) -> Observation:
-        """Lockstep: apply `actions` (boat id → action), then advance `seconds` of simulated time."""
+        """Lockstep: apply the actions, then advance simulated time.
+
+        Args:
+            seconds: Simulated seconds; the simulator rounds to whole ticks (hello.tick).
+            actions: Boat id to action; a boat left out keeps its last one.
+
+        Returns:
+            The observation after the step, with the events during it.
+
+        Raises:
+            SimError: E.g. "wrong_mode" in real time, "unknown_boat".
+        """
         return self._request(Step(id=0, seconds=seconds, boats=_actions(actions)), Observation)
 
     def act(self, actions: Mapping[str, ActionLike]) -> None:
@@ -359,11 +481,23 @@ class SimClient:
 
     def render(self, boat: str, camera: str = "onboard", width: int = 224, height: int = 224,
                format: str = "jpeg") -> Image:
-        """A camera image (``image_array(img)`` decodes it). Needs a simulator with cameras."""
-        return self._request(Render(id=0, boat=boat, camera=camera, width=width, height=height, format=format),
-                             Image)
+        """A camera image; ``image_array(img)`` decodes it.
 
-    def render_array(self, boat: str, camera: str = "onboard", width: int = 224, height: int = 224):
+        Args:
+            boat: The boat the camera belongs to.
+            camera: "onboard", "chase" or "chart".
+            width: Pixels.
+            height: Pixels.
+            format: "jpeg" or "png".
+
+        Raises:
+            SimError: "unsupported" from a simulator without cameras (headless).
+        """
+        return self._request(Render(id=0, boat=boat, camera=camera, width=width, height=height,
+                                    format=format), Image)
+
+    def render_array(self, boat: str, camera: str = "onboard", width: int = 224,
+                     height: int = 224) -> np.ndarray:
         """A camera image as a numpy array (height, width, 3) uint8 RGB."""
         return image_array(self.render(boat, camera, width, height, "png"))
 
@@ -375,14 +509,17 @@ class SimClient:
         return self._latest
 
     def wait_observation(self, timeout: float | None = None) -> Observation:
-        """Block until the next observation arrives (in real time with ``observe_hz`` > 0: the next push).
+        """Block until the next observation arrives (with ``observe_hz`` > 0: the next push).
 
-        Raises TimeoutError, or the connection's error when it closes.
+        Raises:
+            TimeoutError: None arrived within timeout seconds.
+            SimError: The connection closed (SimConnectionClosed, or the simulator's error).
         """
         with self._observed:
             start = self._observation_count
             self._observed.wait_for(
-                lambda: self._observation_count > start or self._closed_reason is not None, timeout=timeout)
+                lambda: self._observation_count > start or self._closed_reason is not None,
+                timeout=timeout)
             if self._observation_count > start:
                 return self._latest
             if self._closed_reason is not None:
@@ -408,7 +545,14 @@ class SimClient:
 
     # ── internals ───────────────────────────────────────────────────────────
 
-    def _request(self, message, expect: type):
+    def _request(self, message: Any, expect: type) -> Any:
+        """Send a request and wait for its reply, which must be of type expect.
+
+        Raises:
+            SimError: The simulator's error, or the connection's.
+            ProtocolViolation: A reply out of order, or of another type.
+            TimeoutError: No reply within self.timeout.
+        """
         with self._lock:
             if self._ws is None:
                 raise SimConnectionClosed("not connected")
@@ -421,7 +565,7 @@ class SimClient:
             try:
                 self._ws.send(text)
             except ConnectionClosed:
-                if self._reader is not None:          # let it record why (e.g. a refusal it just read)
+                if self._reader is not None:      # let it record why (a refusal it just read)
                     self._reader.join(timeout=2)
                 raise self._closed_reason or SimConnectionClosed() from None
             deadline = time.monotonic() + self.timeout
@@ -429,13 +573,16 @@ class SimClient:
                 try:
                     reply = self._replies.get(timeout=max(0.0, deadline - time.monotonic()))
                 except queue.Empty:
-                    raise TimeoutError(f"no reply to {message.type} within {self.timeout} s") from None
+                    raise TimeoutError(
+                        f"no reply to {message.type} within {self.timeout} s") from None
                 if isinstance(reply, SimError):          # the connection ended, or garbage arrived
-                    if reply.request is None and reply.code not in ("protocol_violation", "connection_closed"):
+                    if (reply.request is None
+                            and reply.code not in ("protocol_violation", "connection_closed")):
                         reply.request = payload
                     raise reply
                 if reply.re != message.id:
-                    raise ProtocolViolation(f"reply to request {reply.re} while waiting for {message.id}", reply)
+                    raise ProtocolViolation(
+                        f"reply to request {reply.re} while waiting for {message.id}", reply)
                 if isinstance(reply, Error):
                     raise SimError(reply.code, reply.message, payload)
                 if not isinstance(reply, expect):
@@ -444,6 +591,7 @@ class SimClient:
                 return reply
 
     def _read_loop(self) -> None:
+        """The reader thread: replies to the queue, events and pushed observations kept."""
         ws = self._ws
         reason: SimError = SimConnectionClosed()
         try:
@@ -481,6 +629,7 @@ class SimClient:
             self._observed.notify_all()
 
     def _push_event(self, event: Event) -> None:
+        """Queue an event; when the queue is full, drop the oldest."""
         try:
             self._events.put_nowait(event)
         except queue.Full:                  # nobody reads them: keep the newest

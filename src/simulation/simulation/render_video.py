@@ -44,19 +44,29 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
 from tqdm import tqdm
 
-from simulation.recording import Recording, route_at
+from simulation.recording import Recording, Segment, route_at
 
-#: File names inside a run directory (see the module docstring).
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from multiprocessing.sharedctypes import Synchronized
+
+    from shapely.geometry import Polygon
+
+    from simulation.sailboat_simulation import SailboatSimulation
+
 RECORDING_NAME = 'recording.npz'
+"""The recording's file name in a run directory."""
 SCENARIO_NAME = 'scenario.yaml'
-#: Where run_simulation_graph.py puts run directories, relative to the repo.
+"""The scenario's file name in a run directory."""
 RUNS_DIR = 'runs'
-#: Speedup when the run's scenario does not set one.
+"""Where run_simulation_graph.py puts run directories, relative to the repo."""
 DEFAULT_SPEEDUP = 4.0
+"""Speedup when the run's scenario does not set one."""
 
 
 def video_name(speedup: float) -> str:
@@ -65,7 +75,7 @@ def video_name(speedup: float) -> str:
 
 
 def latest_run(runs_dir: str = RUNS_DIR) -> str | None:
-    """The most recently started run directory that holds a recording."""
+    """The most recently started run directory that holds a recording; None if there is none."""
     try:
         runs = [os.path.join(runs_dir, d) for d in os.listdir(runs_dir)]
     except FileNotFoundError:
@@ -78,7 +88,13 @@ def run_video_settings(run_dir: str) -> dict:
     """The video section of a run's scenario.yaml: speedup, fps, enabled.
 
     Missing settings get their defaults (speedup 4, fps None = the run's,
-    enabled). scenarios are validated when a run starts, so this only reads.
+    enabled). Scenarios are validated when a run starts, so this only reads.
+
+    Args:
+        run_dir: The run directory; without a scenario.yaml, everything is default.
+
+    Returns:
+        A dict with the keys speedup, fps and enabled.
     """
     import yaml
 
@@ -91,8 +107,8 @@ def run_video_settings(run_dir: str) -> dict:
     return settings
 
 
-#: Encoder settings, as live video recording uses.
 CODEC = dict(codec='libx264', quality=8, pixelformat='yuv420p', macro_block_size=None)
+"""Encoder settings for imageio, as live video recording uses."""
 
 
 def frame_schedule(recording: Recording, fps: float, speedup: float) -> list[tuple[int, int]]:
@@ -101,6 +117,11 @@ def frame_schedule(recording: Recording, fps: float, speedup: float) -> list[tup
     Video frame k shows simulated time t0 + k * speedup / fps, where t0 is the
     first recorded frame; it uses the nearest recorded frame. Segments follow
     one another, as they did in the run.
+
+    Args:
+        recording: The recording.
+        fps: Video frames per second.
+        speedup: Simulated seconds per second of video.
 
     Returns:
         (segment index, frame index within the segment) per video frame.
@@ -124,14 +145,22 @@ def frame_schedule(recording: Recording, fps: float, speedup: float) -> list[tup
 
 
 class SegmentPlayer:
-    """Rebuilds a recorded segment's model and puts it in any recorded frame's state."""
+    """Rebuilds a recorded segment's model and puts it in any recorded frame's state.
 
-    def __init__(self, segment, obstacles=(), world_half_size=None):
+    Args:
+        segment: The recorded segment.
+        obstacles: The map's land, as load_map_world returns it.
+        world_half_size: The map's world size, as load_map_world returns it; None for open water.
+    """
+
+    def __init__(self, segment: Segment, obstacles: Sequence[Polygon] = (),
+                 world_half_size: float | None = None) -> None:
         from simulation.sailboat_simulation import SailboatSimulation
 
         scene = segment.scene
-        self.segment = segment
-        self.sim = SailboatSimulation(
+        self.segment: Segment = segment
+        """The segment being played."""
+        self.sim: SailboatSimulation = SailboatSimulation(
             buoys=scene.buoys,
             include_course_line=True,
             wind_direction_deg=scene.wind_direction,
@@ -139,7 +168,9 @@ class SegmentPlayer:
             obstacles=list(obstacles),
             world_half_size=world_half_size,
         )
-        self.route = None
+        """The rebuilt simulation; only its model and state are used, it is never stepped."""
+        self.route: list[tuple[float, float]] | None = None
+        """The route drawn in the current frame; None before the first."""
 
     def show(self, frame: int) -> bool:
         """Put the model in the state of ``frame``.
@@ -166,7 +197,8 @@ class SegmentPlayer:
         q = self.segment.qpos[frame]
         return q[self.sim.qadr_x], q[self.sim.qadr_y], q[self.sim.qadr_yaw]
 
-    def close(self):
+    def close(self) -> None:
+        """Release the simulation's renderers."""
         self.sim.close()
 
 
@@ -244,7 +276,7 @@ def _render_part(job: dict) -> str:
     return job['output']
 
 
-def _concat(parts: list[str], output: str):
+def _concat(parts: list[str], output: str) -> None:
     """Join mp4 parts that share codec settings, without re-encoding."""
     import imageio_ffmpeg
 
@@ -340,22 +372,28 @@ def render(recording_path: str, output: str, speedup: float = 1.0,
     return output
 
 
-# A multiprocessing Value cannot be pickled into map() arguments; workers get
-# it once, through the pool initializer.
 _shared_progress = None
+"""A worker's frame counter, shared with the parent.
+
+A multiprocessing Value cannot be pickled into map() arguments; workers get it once, through the
+pool initializer.
+"""
 
 
-def _init_worker(progress):
+def _init_worker(progress: Synchronized) -> None:
+    """Pool initializer: keep the shared frame counter."""
     global _shared_progress
     _shared_progress = progress
 
 
 def _render_part_shared(job: dict) -> str:
+    """Worker entry point: _render_part with the shared frame counter."""
     job = dict(job, progress=_shared_progress)
     return _render_part(job)
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
+    """The render_video command; see the module docstring. Exits with 1 on an error."""
     parser = argparse.ArgumentParser(
         description='Render the video of a recorded simulation run, in parallel.',
         epilog='See the module docstring (simulation/render_video.py) for run directories.')
@@ -395,6 +433,7 @@ def main(argv=None):
     except (OSError, ValueError) as err:
         print(f'render_video: {err}', file=sys.stderr)
         sys.exit(1)
+
 
 if __name__ == '__main__':
     main()

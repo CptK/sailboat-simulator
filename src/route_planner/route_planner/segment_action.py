@@ -1,4 +1,18 @@
-"""This module contains the definition of the WayAction class and its subclasses."""
+"""Legs: how to get from one hard waypoint to the next, as waypoints.
+
+A leg the boat can sail directly is a StraightWayAction: start and target. A leg too close to
+the wind is a TackingWayAction: a zigzag of soft waypoints, each tack at the tack angle off the
+wind, the first on the side that makes more progress. Tacks are a third of the leg's length,
+and the last ones are merged when they would be short.
+
+```python
+from route_planner.segment_action import TackingWayAction
+from route_planner.waypoint import WayPoint
+
+leg = TackingWayAction(WayPoint(0.0, 0.0), WayPoint(40.0, 100.0), min_tack_angle=55.0)
+route = leg.plan(wind_direction=0.0)    # the start, five soft waypoints, the target
+```
+"""
 
 from abc import ABC
 from abc import abstractmethod
@@ -9,23 +23,22 @@ from route_planner.waypoint import WayPoint
 
 
 MAX_RECURSION_DEPTH_FOR_OPTIMIZATION = 10
+"""How many times the last tacks may be merged."""
 
 
 class WayAction(ABC):
-    """This class represents an action that the robot can take to move from one point to another."""
+    """A leg from start to target.
 
-    def __init__(self, start: WayPoint, target: WayPoint, logger = None) -> None:
-        """Initializes the action with the start and target waypoints.
+    Args:
+        start: Where the leg starts: the boat's position or a hard waypoint.
+        target: The hard waypoint it ends at.
+        logger: Logs with .info(), .warning() and .error(); None prints.
 
-        Args:
-            start (WayPoint): The start waypoint of the action.
-            target (WayPoint): The target waypoint of the action.
+    Raises:
+        ValueError: The target is soft, or start or target is not a WayPoint.
+    """
 
-        Raises:
-            ValueError: If the target waypoint is soft.
-            ValueError: If the start waypoint is not a WayPoint.
-            ValueError: If the target waypoint is not a WayPoint.
-        """
+    def __init__(self, start: WayPoint, target: WayPoint, logger=None) -> None:
         if not isinstance(start, WayPoint):
             raise ValueError("Start must be a WayPoint.")
 
@@ -33,7 +46,9 @@ class WayAction(ABC):
             raise ValueError("Target must be a WayPoint.")
 
         self.start: WayPoint = start
+        """Where the leg starts."""
         self.target: WayPoint = target
+        """The hard waypoint it ends at."""
         self.__logger = logger
 
         if target.is_soft:
@@ -42,27 +57,29 @@ class WayAction(ABC):
 
     @abstractmethod
     def plan(self, wind_direction: float) -> list[WayPoint]:  # pragma: no cover
-        """This method generates a path that the robot can take to move from one point to another.
+        """The leg's waypoints.
+
+        Args:
+            wind_direction: Where the wind blows from, compass degrees.
 
         Returns:
-            The route that needs to be followed by the robot.
+            The start, any soft waypoints, and the target.
         """
         pass
 
-    def update_start(self, start: WayPoint):  # pragma: no cover
-        """Updates the start location of the action.
-
-        Args:
-            start (CartesianLocation): The new start location.
-        """
+    def update_start(self, start: WayPoint) -> None:  # pragma: no cover
+        """Set a new start."""
         self.start = start
 
     def _log(self, message: str, level: str = "info") -> None:
-        """Logs a message using the logger.
+        """Log a message, or print it without a logger.
 
         Args:
-            message (str): The message to log.
-            level (str): The logging level (default is "info").
+            message: The message.
+            level: "info", "warning" or "error".
+
+        Raises:
+            ValueError: Another level.
         """
         if self.__logger:
             if level == "info":
@@ -78,20 +95,35 @@ class WayAction(ABC):
 
 
 class StraightWayAction(WayAction):
-    """This class represents a straight path from the start to the target waypoint."""
+    """A leg sailed directly: start and target."""
 
     def plan(self, wind_direction: float) -> list[WayPoint]:
+        """[start, target]; the wind does not matter."""
         return [self.start, self.target]
 
 
 class TackingWayAction(WayAction):
-    """This class represents a tacking path from the start to the target waypoint."""
+    """A leg too close to the wind, sailed as a zigzag of soft waypoints.
 
-    def __init__(self, start: WayPoint, target: WayPoint, min_tack_angle: float, logger = None) -> None:
+    Args:
+        start: Where the leg starts.
+        target: The hard waypoint it ends at.
+        min_tack_angle: Degrees off the wind each tack is sailed at.
+        logger: As for WayAction.
+    """
+
+    def __init__(self, start: WayPoint, target: WayPoint, min_tack_angle: float,
+                 logger=None) -> None:
         super().__init__(start, target, logger)
-        self.tack_angle = min_tack_angle  # Minimum angle between the wind and the boat's heading to tack
+        self.tack_angle: float = min_tack_angle
+        """Degrees off the wind each tack is sailed at."""
 
     def plan(self, wind_direction: float) -> list[WayPoint]:
+        """The zigzag: tacks of a third of the leg's length, alternating, until the target.
+
+        If neither tack makes progress towards the target, the leg is sailed straight (and a
+        warning logged): it should not have been a tacking leg.
+        """
         start_x, start_y = self.start.east, self.start.north
         target_x, target_y = self.target.east, self.target.north
 
@@ -133,7 +165,8 @@ class TackingWayAction(WayAction):
             if len(route) % 2 == 1:
                 # Tack out at the chosen angle
                 next_point = current + max_tack_distance * tack_1
-                route.append(WayPoint.from_coordinates(east=next_point[0], north=next_point[1], is_soft=True))
+                route.append(WayPoint.from_coordinates(east=next_point[0], north=next_point[1],
+                                                       is_soft=True))
             else:
                 next_point = self._line_intersection(route[0], line_to_target, route[-1], tack_2)
                 route.append(next_point)
@@ -150,8 +183,9 @@ class TackingWayAction(WayAction):
         return route
 
     def _overshoot(self, point: WayPoint, line_direction: np.ndarray) -> bool:
-        """Check if point overshoots target."""
-        target_vec = np.array([self.target.east - self.start.east, self.target.north - self.start.north])
+        """Whether point is past the target, along the line from start to target."""
+        target_vec = np.array([self.target.east - self.start.east,
+                               self.target.north - self.start.north])
         point_vec = np.array([point.east - self.start.east, point.north - self.start.north])
         # Project both vectors onto line direction
         target_proj = np.dot(target_vec, line_direction)
@@ -161,9 +195,11 @@ class TackingWayAction(WayAction):
     def _line_intersection(
         self, point1: WayPoint, direction1: np.ndarray, point2: WayPoint, direction2: np.ndarray
     ) -> WayPoint:
-        """Calculate intersection of two lines."""
+        """Where the line through point1 along direction1 meets the one through point2 along
+        direction2, as a soft waypoint."""
         A = np.vstack([direction1, direction2]).T  # pylint: disable=invalid-name
-        d = np.array([point1.east - point2.east, point1.north - point2.north])  # pylint: disable=invalid-name
+        d = np.array([point1.east - point2.east,  # pylint: disable=invalid-name
+                      point1.north - point2.north])
         x, _, _, _ = np.linalg.lstsq(A, d, rcond=None)
         intersection = np.array([point1.east, point1.north]) - x[0] * direction1
         return WayPoint.from_coordinates(east=intersection[0], north=intersection[1], is_soft=True)
@@ -171,6 +207,7 @@ class TackingWayAction(WayAction):
     def _optimize_last_part(
         self, route: list[WayPoint], tack1: np.ndarray, tack2: np.ndarray, recursion_depth: int = 0
     ) -> list[WayPoint]:
+        """Merge the last two tacks while the last one is under 2/3 of the mean tack length."""
         if recursion_depth > MAX_RECURSION_DEPTH_FOR_OPTIMIZATION or len(route) < 4:
             return route
 
@@ -189,8 +226,8 @@ class TackingWayAction(WayAction):
         # get the vector of the last tack to the target of the current route
         m1_to_target = target - route[-1]
 
-        # we want to merge the last two points before the target, so we add the vector from the last tack to
-        # the second to last point which becomes the merged point
+        # we want to merge the last two points before the target, so we add the vector from the
+        # last tack to the second to last point which becomes the merged point
         intermediate = route[-2] + m1_to_target
         route = route[:-2]
         route.append(intermediate)
@@ -202,7 +239,7 @@ class TackingWayAction(WayAction):
         return self._optimize_last_part(route, tack1, tack2, recursion_depth + 1)
 
     def _clean_points(self, route: list[WayPoint], threshold: float) -> list[WayPoint]:
-        """Remove points that are too close to each other."""
+        """Drop points closer than threshold (metres) to the one before."""
         done = False
         i = 1
         while not done:

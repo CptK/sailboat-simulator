@@ -12,9 +12,56 @@ never changes the route.
 
 It is deliberately distinct from `route_planner`, which both plans *and*
 steers. Pairing route_follower with `graph_route_planner` keeps the two jobs in
-two nodes: the planner decides the path, the follower only sails it. The
-maneuver execution is reused from `route_planner` rather than reimplemented, so
-the two agree on how a tack is physically carried out.
+two nodes: the planner decides the path, the follower only sails it. The planner
+replans every few seconds at best; the follower is the fast loop, and it also
+keeps the boat off land between plans.
+
+## Running it
+
+It is part of the full stack in launch/launch_graph.py, which passes it the simulation's map. On
+its own:
+
+```sh
+ros2 launch route_follower route_follower.launch.py map_path:=landgraben
+```
+
+The parameters are in resource/parameters.yaml, each explained there. The launch files name the
+node route_follower_node, as the parameter file does, so a plain `ros2 run` with that file needs
+`--ros-args -r __node:=route_follower_node`.
+
+## Each steering step
+
+Every step_interval seconds, once a route, the boat's position and heading and the wind have
+arrived (until then it warns every time_between_missing_values_logs seconds):
+
+1. **Progress.** A waypoint within dist_threshold is reached and the next one becomes the target.
+   At the last one the node publishes True on /planning/route_completed and stops steering.
+   Tacking corners (soft waypoints) may be cut: they are skipped once the next mark is within
+   reach, and the boat turns before one that has no room to turn at.
+2. **Heading.** The bearing to the target. If it is within maneuver_threshold of the boat's
+   heading, that is the command.
+3. **Maneuver.** Otherwise the boat tacks or jibes onto it: a tack when either heading is close to
+   the wind, a jibe when both are well off it (unless the wind is over safe_jibe_threshold), else
+   whichever turns less. Before starting, the turn's path is predicted (clearance.TurnModel); if it
+   would run onto land the other maneuver is tried, and if neither fits the boat holds its course
+   until one does. A tack below min_tack_speed first bears away to build_speed_angle to gain
+   speed. A tack that does not come through the wind within
+   max_steps_to_cross_wind_when_tacking steps becomes a jibe. See maneuver_action.
+4. **Land.** The path ahead (lookahead_time seconds of sailing, at least min_lookahead metres,
+   never past the target, leeway included) must keep hull_clearance from land. If not, the
+   nearest clear sailable heading is steered instead (clearance.choose_heading).
+
+Without map_path the land checks in steps 1, 3 and 4 are skipped: every turn fits, nothing is in
+the way.
+
+## New routes
+
+A new route replaces the current one and is sailed from its first waypoint (the planner's routes
+start at the boat, so that one is reached at once). A maneuver in progress survives if the new
+route still steers at the same place, since the planner republishes on every replan and a tack
+restarted each time would never be declared stuck. Every route received is echoed on /planning/current_route, which the simulation draws.
+
+Headings are compass degrees, distances metres, speeds m/s (wind speed too).
 """
 
 import math
@@ -30,13 +77,12 @@ from std_msgs.msg import Bool
 # Boat messages
 from boat_msgs.msg import BoatInfo
 from boat_msgs.msg import Heading
-from boat_msgs.msg import Location as LocationMsg
 from boat_msgs.msg import Route as RouteMsg
 from boat_msgs.msg import Wind
 
-# Maneuver execution: the tack/jibe state machines and geometry helpers. These
-# modules were copied from route_planner rather than imported, so this package
-# is self-contained and does not depend on it (see maneuver_action.py etc.).
+# Maneuvers, land clearance and geometry helpers. utils and waypoint are trimmed copies of
+# route_planner's, so this package does not depend on it; the maneuvers started as copies too
+# but no longer ramp the heading (see maneuver_action).
 from route_follower.clearance import (
     Clearance, HeadingChoice, TurnModel, choose_heading, path_clearance, turn_angle,
 )
@@ -46,84 +92,102 @@ from route_follower.waypoint import WayPoint
 
 
 class Config(BaseModel):
-    """Configuration model for the route follower node, with validation."""
+    """The node's parameters, validated; see resource/parameters.yaml for what each one does.
+
+    Raises:
+        ValueError: If a value is out of range.
+    """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     # Cadence
-    step_interval: float = Field(..., gt=0, description="Step interval must be larger than 0")
+    step_interval: float = Field(..., gt=0)
+    """Seconds between steering steps."""
 
     # Following
-    dist_threshold: float = Field(
-        ..., ge=0, description="Radius in metres within which a waypoint counts as reached"
-    )
-    maneuver_threshold: float = Field(
-        70.0, gt=0, le=180,
-        description="Heading error in degrees that triggers a tack/jibe rather than a turn",
-    )
+    dist_threshold: float = Field(..., ge=0)
+    """Radius in metres within which a waypoint counts as reached."""
+    maneuver_threshold: float = Field(70.0, gt=0, le=180)
+    """Heading error in degrees above which the boat tacks or jibes rather than just turning."""
 
-    # Maneuver execution — passed straight to the reused Tack/Jibe maneuvers.
-    safe_jibe_threshold: float = Field(..., ge=0, description="Wind speed above which jibing is unsafe")
-    maneuver_heading_step_size: float = Field(..., ge=0, description="Heading step per maneuver tick")
-    command_step_size_multiplier: float = Field(..., ge=0, description="Command step size multiplier")
-    heading_tolerance: float = Field(..., ge=0, description="Allowed heading error, degrees")
-    max_steps_to_cross_wind_when_tacking: int = Field(
-        ..., ge=0, description="Max steps to cross the wind before a tack is deemed stuck"
-    )
+    # Maneuver execution
+    safe_jibe_threshold: float = Field(..., ge=0)
+    """Wind speed in m/s above which the boat tacks instead of jibing."""
+    maneuver_heading_step_size: float = Field(..., ge=0)
+    """Unused since maneuvers stopped ramping the heading; kept so parameter files still load."""
+    command_step_size_multiplier: float = Field(..., ge=0)
+    """Unused, as maneuver_heading_step_size."""
+    heading_tolerance: float = Field(..., ge=0)
+    """How close to its target heading a maneuver counts as done, degrees."""
+    max_steps_to_cross_wind_when_tacking: int = Field(..., ge=0)
+    """Steering steps a tack may take to come through the wind before it becomes a jibe."""
 
-    # Keeping clear of land — only with a map; see `_avoid_land`.
-    map_path: str = Field("", description="Map whose land to keep clear of; empty disables it")
-    hull_clearance: float = Field(
-        1.5, ge=0, description="Closest the boat's reference point may come to land, metres"
-    )
-    min_lookahead: float = Field(
-        10.0, ge=0, description="Shortest distance ahead that must be clear of land, metres"
-    )
-    lookahead_time: float = Field(
-        5.0, ge=0, description="Seconds of sailing ahead that must be clear of land"
-    )
-    no_go_angle: float = Field(
-        45.0, gt=0, lt=90, description="Closest the boat can sail to the wind, degrees"
-    )
-    heading_search_step: float = Field(
-        5.0, gt=0, le=45, description="Spacing of the headings tried when avoiding land, degrees"
-    )
+    # Keeping clear of land: only with a map; see `_avoid_land`.
+    map_path: str = Field("")
+    """Map whose land to keep clear of: a catalog name, a file in maps/, or a path; empty
+    disables every land check."""
+    hull_clearance: float = Field(1.5, ge=0)
+    """Closest the boat's reference point may come to land, metres."""
+    min_lookahead: float = Field(10.0, ge=0)
+    """Shortest distance ahead that must be clear of land, metres."""
+    lookahead_time: float = Field(5.0, ge=0)
+    """Seconds of sailing ahead that must be clear of land."""
+    no_go_angle: float = Field(45.0, gt=0, lt=90)
+    """Closest the boat can sail to the wind, degrees; never chosen to avoid land."""
+    heading_search_step: float = Field(5.0, gt=0, le=45)
+    """Spacing of the headings tried when avoiding land, degrees."""
 
-    # Room to turn — see clearance.TurnModel for what each one means.
-    turn_delay: float = Field(1.5, ge=0, description="Seconds the boat holds course after a turn is ordered")
-    turn_rate: float = Field(60.0, gt=0, description="Turn rate once turning, degrees per second")
-    turn_settle: float = Field(2.0, ge=0, description="Seconds on the new heading checked after a turn")
-    turn_buffer: float = Field(
-        1.5, ge=0, description="Extra distance from land a turn's predicted path keeps, metres"
-    )
+    # Room to turn: see clearance.TurnModel for what each one means.
+    turn_delay: float = Field(1.5, ge=0)
+    """Seconds the boat holds its course after a turn is ordered."""
+    turn_rate: float = Field(60.0, gt=0)
+    """Turn rate once turning, degrees per second."""
+    turn_settle: float = Field(2.0, ge=0)
+    """Seconds on the new heading checked after a turn."""
+    turn_buffer: float = Field(1.5, ge=0)
+    """Extra distance from land a turn's predicted path keeps, on top of hull_clearance, metres."""
 
-    # Speed to tack — see `_build_speed_for_tack`.
-    min_tack_speed: float = Field(
-        0.8, ge=0, description="Slowest boat speed a tack is started at, m/s"
-    )
-    build_speed_angle: float = Field(
-        65.0, gt=0, lt=180, description="Angle off the wind sailed to build speed for a tack, degrees"
-    )
+    # Speed to tack: see `_build_speed_for_tack`.
+    min_tack_speed: float = Field(0.8, ge=0)
+    """Slowest boat speed a tack is started at, m/s."""
+    build_speed_angle: float = Field(65.0, gt=0, lt=180)
+    """Angle off the wind sailed to build speed for a tack, degrees."""
 
     # Logging
-    time_between_missing_values_logs: float = Field(
-        5.0, ge=0, description="Seconds between repeated warnings about missing inputs"
-    )
+    time_between_missing_values_logs: float = Field(5.0, ge=0)
+    """Seconds between repeated warnings about missing inputs."""
 
     def __str__(self) -> str:
+        """The config as indented JSON, for the startup log."""
         return self.model_dump_json(indent=4)
 
 
 class RouteFollower(Node):
     """Steers the boat along the route it is given, waypoint by waypoint.
 
-    The route is followed exactly as received: no waypoint is added, moved or
-    dropped. Where the heading to the next waypoint is too far from the current
-    heading to simply turn — i.e. the leg crosses the wind — a tack or jibe
-    maneuver is executed, reusing route_planner's maneuver logic.
+    The route is followed as received: no waypoint is added or moved, and only
+    tacking corners (soft waypoints) may be cut. Where the heading to the next
+    waypoint is too far from the current heading to simply turn (the leg crosses
+    the wind), a tack or jibe is executed. See the module for the whole step.
+
+    If the parameters are invalid, the node logs an error and stays idle: it
+    subscribes to nothing and publishes nothing.
+
+    Subscribes to:
+        **/planning/target_route** (Route): The route to follow; a new one replaces the old
+        **/sense/boat_info** (BoatInfo): Position (metres), heading (degrees), velocity (m/s)
+        **/sense/wind** (Wind): Direction the wind blows from (degrees) and its speed (m/s)
+
+    Publishes:
+        **/planning/desired_heading** (Heading): The heading to steer, every step_interval
+        **/planning/current_route** (Route): Every route received, echoed for the simulation
+        **/planning/route_completed** (Bool): True once the last waypoint is reached
+
+    Args:
+        **kwargs: Passed on to rclpy's Node, e.g. parameter_overrides in tests.
     """
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs) -> None:
         super().__init__(
             "route_follower", automatically_declare_parameters_from_overrides=True, **kwargs
         )
@@ -131,32 +195,44 @@ class RouteFollower(Node):
         # STATE - INIT
         try:
             self.config: Config = self._load_config()
+            """The validated parameters."""
             self.get_logger().info(f"Config loaded successfully:\n{self.config}")
         except ValueError as err:
             self.get_logger().error(f"Config validation failed: {err}")
             return
 
         self.route: list[WayPoint] = []
+        """The route being followed; empty until the first one arrives."""
         self.target_index: int = 0
+        """Index of the waypoint being steered at."""
         self.maneuver: ManeuverAction | None = None
+        """The tack or jibe in progress, or None."""
         self.completed: bool = False
+        """Whether the last waypoint has been reached; steering stops until a new route."""
 
         self.location: WayPoint | None = None
+        """The boat's position, or None before the first message."""
         self.heading: float | None = None
-        self.velocity: tuple[float, float] = (0.0, 0.0)    # east, north; m/s
+        """The boat's heading, compass degrees, or None before the first message."""
+        self.velocity: tuple[float, float] = (0.0, 0.0)
+        """The boat's velocity over ground, ``(east, north)`` in m/s."""
         self.wind_direction: float | None = None
+        """The direction the wind blows from, compass degrees, or None before the first message."""
         self.wind_speed: float | None = None
+        """The wind speed in m/s, or None before the first message."""
 
         # Land to keep clear of, if a map is configured. A turn is checked
         # against the stricter clearance first, falling back to the hull's.
         self.clearance: Clearance | None = None
+        """Land to keep hull_clearance from, or None without a map (no land checks)."""
         self._turn_checks: list[Clearance] = []
         self._load_clearance()
         self._land_override: HeadingChoice | None = None
-        self.turn_model = TurnModel(
+        self.turn_model: TurnModel = TurnModel(
             delay=self.config.turn_delay, rate=self.config.turn_rate,
             settle=self.config.turn_settle, buffer=self.config.turn_buffer,
         )
+        """Predicts the boat's path through a tack or jibe, for the room-to-turn check."""
         self._waiting_for_room: bool = False
         self._building_speed: bool = False
 
@@ -172,14 +248,18 @@ class RouteFollower(Node):
         self.create_subscription(Wind, "/sense/wind", self._on_wind_change, 1)
 
         # PUBLISHER - INIT
-        self._publisher_desired_heading = self.create_publisher(Heading, "/planning/desired_heading", 1)
-        self._publisher_current_route = self.create_publisher(RouteMsg, "/planning/current_route", 1)
-        self._publisher_route_completed = self.create_publisher(Bool, "/planning/route_completed", 1)
+        self._publisher_desired_heading = self.create_publisher(
+            Heading, "/planning/desired_heading", 1)
+        self._publisher_current_route = self.create_publisher(
+            RouteMsg, "/planning/current_route", 1)
+        self._publisher_route_completed = self.create_publisher(
+            Bool, "/planning/route_completed", 1)
 
         # TIMER for steering
         self._timer = self.create_timer(self.config.step_interval, self._step_timer_callback)
 
     def _load_config(self) -> Config:
+        """Read the parameters into a Config; raises ValueError if they are invalid."""
         def optional(name: str) -> dict:
             # Parameters added later may be missing from an older parameter file.
             return ({name: self.get_parameter(name).value}
@@ -244,7 +324,8 @@ class RouteFollower(Node):
 
     def _throttled_warn(self, message: str, last_logged: datetime) -> datetime:
         """Log a warning at most every `time_between_missing_values_logs` seconds."""
-        if (datetime.now() - last_logged).total_seconds() > self.config.time_between_missing_values_logs:
+        interval = self.config.time_between_missing_values_logs
+        if (datetime.now() - last_logged).total_seconds() > interval:
             self.get_logger().warn(message)
             return datetime.now()
         return last_logged
@@ -305,13 +386,16 @@ class RouteFollower(Node):
         self._publisher_current_route.publish(msg)
 
     def _on_boat_info(self, msg: BoatInfo) -> None:
+        """Store the boat's position, heading and velocity."""
         self.location = WayPoint(float(msg.x), float(msg.y))
         self.heading = float(msg.heading)
         self.velocity = (float(msg.velocity_x), float(msg.velocity_y))
 
     def _on_wind_change(self, msg: Wind) -> None:
+        """Store the wind; angles outside [0, 360] are logged and ignored."""
         if not (0 <= msg.angle <= 360):
-            self.get_logger().error(f"Invalid wind angle: {msg.angle}. Must be between 0 and 360 degrees.")
+            self.get_logger().error(
+                f"Invalid wind angle: {msg.angle}. Must be between 0 and 360 degrees.")
             return
         self.wind_direction = msg.angle
         self.wind_speed = msg.speed
@@ -319,6 +403,7 @@ class RouteFollower(Node):
     # ── steering ──────────────────────────────────────────────────────────────
 
     def _step_timer_callback(self) -> None:
+        """Every step_interval: steer one step and publish the heading, once all inputs are in."""
         if not self.route:
             self._last_missing_route_log_time = self._throttled_warn(
                 "No route to follow yet", self._last_missing_route_log_time
@@ -344,7 +429,8 @@ class RouteFollower(Node):
         if self.completed:
             return
 
-        desired_heading = self._step(self.location, self.heading, self.wind_direction, self.wind_speed)
+        desired_heading = self._step(self.location, self.heading, self.wind_direction,
+                                     self.wind_speed)
         if not self.completed:
             desired_heading = self._avoid_land(desired_heading)
         self._publisher_desired_heading.publish(Heading(heading=desired_heading))
@@ -544,7 +630,8 @@ class RouteFollower(Node):
             return None
         if self._turn_fits(location, heading, new_heading, wind_direction, not jibe):
             other = "jibing" if not jibe else "tacking"
-            self.get_logger().info(f"No room to {'jibe' if jibe else 'tack'} here; {other} instead")
+            self.get_logger().info(
+                f"No room to {'jibe' if jibe else 'tack'} here; {other} instead")
             kind = TackManeuver if jibe else JibeManeuver
             kwargs = dict(
                 target_heading=new_heading,
@@ -555,7 +642,8 @@ class RouteFollower(Node):
                 command_step_size_multiplier=self.config.command_step_size_multiplier,
             )
             if kind is TackManeuver:
-                kwargs["max_steps_to_cross_wind"] = self.config.max_steps_to_cross_wind_when_tacking
+                max_steps = self.config.max_steps_to_cross_wind_when_tacking
+                kwargs["max_steps_to_cross_wind"] = max_steps
             return kind(**kwargs)
         return None
 
@@ -655,7 +743,7 @@ class RouteFollower(Node):
                          wind_speed: float) -> ManeuverAction:
         """Choose a tack or a jibe to swing onto the new heading.
 
-        Reproduces route_planner's choice so the two nodes maneuver alike:
+        Reproduces route_planner's choice so the two nodes choose alike:
         tack when either the old or new heading is close to the wind, jibe when
         both are well off it (unless the wind is too strong to jibe safely),
         and otherwise take whichever turns less.
@@ -711,7 +799,7 @@ def _signed_angle(angle: float) -> float:
 
 
 def main(args: list[str] | None = None) -> None:
-    """The main entry point of this node."""
+    """Entry point: run the node until Ctrl+C or a shutdown, then clean up."""
     rclpy.init(args=args)
 
     node = RouteFollower()

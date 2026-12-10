@@ -31,7 +31,7 @@ A scenario is one file in scenarios/ (or anywhere, given by path):
         - {start: [pin, boat], time: 20}
         - {round: top, side: port, via: [[50, 52]]}
         - {finish: [pin, boat]}
-    sensors: navigator                              # optional: what the policy is given (sensors.py)
+    sensors: navigator                              # optional: what the policy is given
     chart: {land: true, marks: true}                # optional: what it knows beforehand
     instruction: Round the top mark to port.        # optional: the task in words
 
@@ -39,6 +39,13 @@ Positions are local (east, north) metres of the map, as scripts/render_maps.py
 shows them. `load_scenario` checks the file's structure; `check_positions`
 checks that the boat, buoys, via points, course marks and course via points
 are on water.
+
+```python
+from sim_protocol.scenario import check_positions, load_scenario
+
+scenario = load_scenario("landgraben_race")          # a name in scenarios/, or a path
+errors, warnings = check_positions(scenario)         # needs graph_route_planner and shapely
+```
 
 A course states the racing rules: what counts as passing each element is
 defined in scenarios/README.md ("Course"), and matches the Unity game's
@@ -53,6 +60,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, NoReturn
 
 import yaml
 
@@ -60,19 +68,17 @@ from sim_protocol.sensors import FULL, SensorProfile, SensorsError, profile_from
 
 
 def _find_repo() -> Path | None:
-    """The sailboat-simulator checkout this package sits in, if it does (src/sim_protocol/sim_protocol)."""
+    """The sailboat-simulator checkout this package sits in (src/sim_protocol), if it does."""
     root = Path(__file__).resolve().parents[3]
     return root if (root / "maps" / "catalog.yaml").is_file() else None
 
 
-#: The repository root when the package is used from (or installed editable
-#: from) a checkout; None when installed on its own.
 REPO = _find_repo()
-#: Where scenario names are looked up: the repository's scenarios/, else ./scenarios.
+"""The repository root when the package is used from (or installed editable from) a checkout;
+None when installed on its own."""
 SCENARIOS_DIR = REPO / "scenarios" if REPO else Path("scenarios")
+"""Where scenario names are looked up: the repository's scenarios/, else ./scenarios."""
 
-#: Buoy colours by name. Named colours keep scenario files readable, and give
-#: language tasks ("go to the green buoy") a name to refer to.
 COLORS = {
     "orange": (1.0, 0.5, 0.0),
     "red": (1.0, 0.0, 0.0),
@@ -82,46 +88,57 @@ COLORS = {
     "white": (1.0, 1.0, 1.0),
     "black": (0.1, 0.1, 0.1),
 }
+"""Buoy colours by name, as RGB in [0, 1]. Named colours keep scenario files readable, and give
+language tasks ("go to the green buoy") a name to refer to."""
 DEFAULT_COLOR = "orange"
+"""A buoy's colour when the file gives none."""
 
 DEFAULT_GRID_SPACING = 10.0
+"""planner grid_spacing: the tacking grid's spacing, metres."""
 DEFAULT_MAX_LEG_DISTANCE = 0.0
+"""planner max_leg_distance: the longest leg, metres; 0 = from the map."""
 DEFAULT_PLANNING_DELAY = 5.0
+"""planner planning_delay: seconds to wait for the first route."""
 DEFAULT_VIDEO_SPEEDUP = 4.0
+"""video speedup: simulated seconds per video second."""
 DEFAULT_VIDEO_FPS = 30.0
+"""video fps: frames per second of video."""
 
-#: The planner's shore clearance (graph_route_planner parameters.yaml margin).
-#: A via point closer to land than this cannot be reached exactly.
 PLANNER_MARGIN = 2.0
+"""The planner's shore clearance in metres (graph_route_planner's margin parameter). A via point
+closer to land than this cannot be reached exactly."""
 
-#: How far onto land (metres) a position may lie before it counts as on land.
-#: A buoy placed exactly on a coastline vertex is on the boundary, which
-#: floating point decides either way; that is not a mistake worth refusing.
 LAND_TOLERANCE = 0.5
+"""How far onto land (metres) a position may lie before it counts as on land. A buoy placed
+exactly on a coastline vertex is on the boundary, which floating point decides either way; that is
+not a mistake worth refusing."""
 
-#: RaceManager.roundingRadius in the Unity game: how far from a mark a crossing
-#: of its rounding ray still counts (m).
 DEFAULT_ROUNDING_RADIUS = 250.0
-#: Shortest start, finish or gate line, and shortest leg between two course
-#: elements (m). Below this the crossing direction is not well defined.
+"""Metres from a mark within which a crossing of its rounding ray counts (RaceManager.
+roundingRadius in the Unity game)."""
 MIN_LINE_LENGTH = 1.0
+"""Shortest start, finish or gate line (m). Below this the crossing direction is not well
+defined."""
 MIN_LEG_LENGTH = 1.0
-#: Smallest angle (degrees) between a line and the leg that crosses it. A leg
-#: that runs along its line makes "crossed in the course direction" ambiguous.
+"""Shortest leg between two course elements (m)."""
 MIN_CROSSING_ANGLE = 10.0
+"""Smallest angle (degrees) between a line and the leg that crosses it. A leg that runs along its
+line makes "crossed in the course direction" ambiguous."""
 
 COURSE_KINDS = ("start", "round", "gate", "finish")
-#: Mark names: a letter, then letters, digits, _ or -. Plain words survive a
-#: round trip through YAML and JSON and read well in events ("rounded top").
+"""The kinds of course element."""
 MARK_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+"""Mark names: a letter, then letters, digits, _ or -. Plain words survive a round trip through
+YAML and JSON and read well in events ("rounded top")."""
 SIDES = ("port", "starboard")
+"""The sides a mark is left on."""
 
 _TOP_KEYS = {"description", "map", "boat", "wind", "buoys", "waypoints", "planner", "video",
              "course", "sensors", "chart", "instruction"}
 _COURSE_KEYS = {"marks", "sequence", "rounding_radius"}
-#: Keys allowed next to each kind of course element.
 _ELEMENT_KEYS = {"start": {"time"}, "round": {"side", "via"}, "gate": {"via"},
                  "finish": {"via"}}
+"""Keys allowed next to each kind of course element."""
 _PLANNER_KEYS = {"grid_spacing", "max_leg_distance", "planning_delay"}
 _VIDEO_KEYS = {"speedup", "fps", "enabled"}
 
@@ -132,40 +149,51 @@ class ScenarioError(ValueError):
 
 @dataclass
 class Buoy:
+    """A buoy of a scenario file."""
+
     east: float
+    """Metres east."""
     north: float
+    """Metres north."""
     rgb: tuple[float, float, float]
-    color: str | None = None      # the colour's name, if it was given by name
+    """Its colour, each channel in [0, 1]."""
+    color: str | None = None
+    """The colour's name, if it has one in COLORS."""
 
 
 @dataclass
 class CourseElement:
-    """One thing to pass, in course order.
+    """One thing to pass, in course order."""
 
-    kind: "start" | "round" | "gate" | "finish".
-    marks: the mark to round, or the two ends of a line or gate (mark names).
-    side: for "round", the side the mark is left on: "port" (the boat turns
-        counter-clockwise round it, seen from above) or "starboard" (clockwise).
-    via: soft points to sail through on the way to this element. Planner hints
-        only: the rules never look at them.
-    """
     kind: str
+    """"start", "round", "gate" or "finish"."""
     marks: tuple[str, ...]
+    """The mark to round, or the two ends of a line or gate (mark names)."""
     side: str | None = None
+    """For a round, the side the mark is left on: "port" (the boat turns counter-clockwise round
+    it, seen from above) or "starboard" (clockwise)."""
     via: list[tuple[float, float]] = field(default_factory=list)
+    """Soft points to sail through on the way to this element. Planner hints only: the rules never
+    look at them."""
 
     @property
     def is_line(self) -> bool:
+        """Whether it is a start, gate or finish line rather than a mark to round."""
         return self.kind != "round"
 
 
 @dataclass
 class Course:
     """A race: named marks and the elements to pass, start first, finish last."""
+
     marks: dict[str, tuple[float, float]]
+    """Mark name to (east, north) metres."""
     sequence: list[CourseElement]
-    start_time: float = 0.0       # sim seconds after reset at which the start gun fires
+    """The elements, start first, finish last."""
+    start_time: float = 0.0
+    """Simulated seconds after the reset at which the start gun fires."""
     rounding_radius: float = DEFAULT_ROUNDING_RADIUS
+    """Metres from a mark within which a crossing of its rounding ray counts."""
 
     def point(self, i: int) -> tuple[float, float]:
         """Element i's position: the mark, or the middle of the line or gate."""
@@ -183,7 +211,8 @@ class Course:
         here = self.point(i)
         prev = self.point(i - 1) if i > 0 else (here[0], here[1] - 1.0)
         nxt = self.point(i + 1) if i < n - 1 else (here[0], here[1] + 1.0)
-        return _unit(here[0] - prev[0], here[1] - prev[1]), _unit(nxt[0] - here[0], nxt[1] - here[1])
+        return (_unit(here[0] - prev[0], here[1] - prev[1]),
+                _unit(nxt[0] - here[0], nxt[1] - here[1]))
 
     def mark(self, name: str) -> tuple[float, float]:
         """A mark's position."""
@@ -194,10 +223,13 @@ class Course:
         return tuple(self.marks[m] for m in self.sequence[i].marks)
 
     def rounding_ray(self, i: int) -> tuple[float, float]:
-        """Unit direction of element i's rounding ray (a round): from the mark to the outside of the turn.
+        """Unit direction of a round's rounding ray: from the mark to the outside of the turn.
 
         Along (leg in − leg out); when the course runs straight past the mark,
         to the side the boat passes on (scenarios/README.md, "Rounding").
+
+        Raises:
+            ValueError: Element i is not a round.
         """
         element = self.sequence[i]
         if element.kind != "round":
@@ -211,30 +243,49 @@ class Course:
 
 
 def _unit(x: float, y: float) -> tuple[float, float]:
+    """(x, y) scaled to length 1; (0, 0) stays."""
     length = math.hypot(x, y)
     return (x / length, y / length) if length > 0 else (0.0, 0.0)
 
 
 @dataclass
 class Scenario:
+    """A checked scenario file; the module docstring shows the format."""
+
     name: str
+    """The file's name without .yaml, or the name given for inline data."""
     map: str
+    """The map's name in maps/catalog.yaml (or one a simulator knows)."""
     boat: tuple[float, float]
-    wind_direction: float         # degrees the wind blows FROM, 0 = north
-    wind_speed: float             # m/s
+    """The boat's start, (east, north) metres."""
+    wind_direction: float
+    """Degrees the wind blows from, 0 = north."""
+    wind_speed: float
+    """m/s."""
     waypoints: list[tuple[float, float]]
+    """The via points the navigation stack sails, in order."""
     buoys: list[Buoy] = field(default_factory=list)
+    """Buoys placed on the map."""
     description: str = ""
+    """Free text."""
     grid_spacing: float = DEFAULT_GRID_SPACING
+    """The planner's tacking-grid spacing, metres."""
     max_leg_distance: float = DEFAULT_MAX_LEG_DISTANCE
+    """The planner's longest leg, metres; 0 = from the map."""
     planning_delay: float = DEFAULT_PLANNING_DELAY
+    """Seconds to wait for the first route."""
     video_speedup: float = DEFAULT_VIDEO_SPEEDUP
+    """Simulated seconds per video second."""
     video_fps: float = DEFAULT_VIDEO_FPS
+    """Frames per second of video."""
     video_enabled: bool = True
+    """False: record the run, render no video."""
     course: Course | None = None
+    """The race, if the file has one."""
     path: Path | None = None
-    #: What the policy is given (sensors, chart, instruction); full when the file says nothing.
+    """The file it was read from; None for inline data."""
     sensor_profile: SensorProfile = FULL
+    """What the policy is given (sensors, chart, instruction); full when the file says nothing."""
 
 
 def list_scenarios(directory: Path = SCENARIOS_DIR) -> list[str]:
@@ -243,7 +294,11 @@ def list_scenarios(directory: Path = SCENARIOS_DIR) -> list[str]:
 
 
 def resolve_scenario(spec: str, directory: Path = SCENARIOS_DIR) -> Path:
-    """The file a scenario name or path refers to."""
+    """The file a scenario name or path refers to.
+
+    Raises:
+        ScenarioError: Neither a file nor a name in directory; the message lists the names.
+    """
     path = Path(spec)
     if path.is_file():
         return path
@@ -254,7 +309,8 @@ def resolve_scenario(spec: str, directory: Path = SCENARIOS_DIR) -> Path:
     raise ScenarioError(f"No scenario '{spec}' (known: {known}), nor a YAML file of that name.")
 
 
-def _number(value, where: str, lo: float | None = None, hi: float | None = None) -> float:
+def _number(value: Any, where: str, lo: float | None = None, hi: float | None = None) -> float:
+    """A finite number in [lo, hi], as a float; raises ScenarioError naming where."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ScenarioError(f"{where}: expected a number, got {value!r}")
     if (lo is not None and value < lo) or (hi is not None and value > hi):
@@ -276,7 +332,8 @@ def _position(value, where: str) -> tuple[float, float]:
     return _number(east, f"{where} east"), _number(north, f"{where} north")
 
 
-def _buoy(value, where: str) -> Buoy:
+def _buoy(value: Any, where: str) -> Buoy:
+    """{east, north, color?} as a Buoy; raises ScenarioError naming where."""
     if not isinstance(value, dict):
         raise ScenarioError(f"{where}: expected {{east, north, color}}, got {value!r}")
     extra = set(value) - {"east", "north", "color"}
@@ -323,7 +380,8 @@ def _course_element(value, where: str) -> tuple[CourseElement, float | None]:
     extra = set(value) - {kind} - _ELEMENT_KEYS[kind]
     if extra:
         allowed = ", ".join(sorted(_ELEMENT_KEYS[kind])) or "nothing else"
-        raise ScenarioError(f"{where}: unknown key(s) {sorted(map(str, extra))} (allowed: {allowed})")
+        raise ScenarioError(
+            f"{where}: unknown key(s) {sorted(map(str, extra))} (allowed: {allowed})")
 
     marks = _mark_names(value[kind], where, 1 if kind == "round" else 2)
     side = None
@@ -406,7 +464,8 @@ def _check_course_geometry(course: Course) -> None:
             a, b = course.point(i - 1), course.point(i)
             if math.dist(a, b) < MIN_LEG_LENGTH:
                 raise ScenarioError(f"{where}: lies on element {i} "
-                                    f"({math.dist(a, b):.2f} m apart); there is no leg between them")
+                                    f"({math.dist(a, b):.2f} m apart); "
+                                    "there is no leg between them")
         if not element.is_line:
             continue
         a, b = (course.marks[m] for m in element.marks)
@@ -441,7 +500,11 @@ def load_scenario(spec: str, directory: Path = SCENARIOS_DIR) -> Scenario:
 
 
 def read_scenario_data(path: Path) -> dict:
-    """A scenario file's YAML as it is written (a dict), unchecked. Raises ScenarioError."""
+    """A scenario file's YAML as it is written (a dict), unchecked.
+
+    Raises:
+        ScenarioError: Not valid YAML, or not a mapping.
+    """
     path = Path(path)
     try:
         data = yaml.safe_load(path.read_text())
@@ -462,7 +525,8 @@ def parse_scenario(data: dict, name: str = "inline", path: Path | None = None) -
     if not isinstance(data, dict):
         raise ScenarioError(f"{label}: expected a mapping of scenario fields")
 
-    def fail(message: str):
+    def fail(message: str) -> NoReturn:
+        """Raise a ScenarioError for this file."""
         raise ScenarioError(f"{label}: {message}")
 
     try:
@@ -564,7 +628,8 @@ def check_positions(scenario: Scenario, sail_map=None) -> tuple[list[str], list[
     water = sail_map.water
     errors, warnings = [], []
 
-    def where(x, y):
+    def where(x: float, y: float) -> str:
+        """A position for messages."""
         return f"({x:g}, {y:g})"
 
     def on_land(x, y) -> float:
@@ -572,6 +637,7 @@ def check_positions(scenario: Scenario, sail_map=None) -> tuple[list[str], list[
         return 0.0 if water.contains(Point(x, y)) else water.distance(Point(x, y))
 
     def report(what: str, x: float, y: float) -> None:
+        """An error if (x, y) is more than LAND_TOLERANCE onto land."""
         depth = on_land(x, y)
         if depth > LAND_TOLERANCE:
             errors.append(f"{what} {where(x, y)} is on land, {depth:.1f} m from water")
@@ -579,7 +645,8 @@ def check_positions(scenario: Scenario, sail_map=None) -> tuple[list[str], list[
     report("boat start", *scenario.boat)
     for i, (x, y) in enumerate(scenario.waypoints, 1):
         report(f"waypoint {i}", x, y)
-        if on_land(x, y) <= LAND_TOLERANCE and water.boundary.distance(Point(x, y)) < PLANNER_MARGIN:
+        if (on_land(x, y) <= LAND_TOLERANCE
+                and water.boundary.distance(Point(x, y)) < PLANNER_MARGIN):
             warnings.append(f"waypoint {i} {where(x, y)} is within {PLANNER_MARGIN:g} m "
                             f"of land; the planner can only get close to it")
     for i, b in enumerate(scenario.buoys, 1):
@@ -593,8 +660,12 @@ def check_positions(scenario: Scenario, sail_map=None) -> tuple[list[str], list[
     return errors, warnings
 
 
-def _map_loader():
-    """graph_route_planner.map_loader: installed, sourced, or from the source tree. Raises ImportError."""
+def _map_loader() -> Any:
+    """graph_route_planner.map_loader: installed, sourced, or from the source tree.
+
+    Raises:
+        ImportError: It cannot be found, or shapely is missing.
+    """
     try:
         from graph_route_planner import map_loader
     except ImportError:     # not sourced: use the source tree
@@ -605,13 +676,20 @@ def _map_loader():
     return map_loader
 
 
-def load_scenario_map(scenario: Scenario):
-    """The scenario's map, loaded exactly as the simulation and planner load it."""
+def load_scenario_map(scenario: Scenario) -> Any:
+    """The scenario's map, loaded exactly as the simulation and planner load it.
+
+    Returns:
+        graph_route_planner.map_loader's SailMap.
+
+    Raises:
+        ImportError: graph_route_planner or shapely is missing.
+    """
     return _map_loader().load_map(scenario.map)
 
 
 def local_maps() -> set[str] | None:
-    """Names of the maps known here (maps/catalog.yaml), or None when the map code is not available.
+    """Names of the maps known here (maps/catalog.yaml); None when the map code is not available.
 
     The map code needs this repository's graph_route_planner and shapely; a
     client installed without them cannot check positions, only structure.
@@ -623,8 +701,12 @@ def local_maps() -> set[str] | None:
         return None
 
 
-def parse_course(value) -> Course:
-    """A course section (scenario format, or `loaded.course`) as a checked Course. Raises ScenarioError."""
+def parse_course(value: Any) -> Course:
+    """A course section (scenario format, or `loaded.course`) as a checked Course.
+
+    Raises:
+        ScenarioError: It is not a well-formed course.
+    """
     return _course(value)
 
 
@@ -684,7 +766,7 @@ def scenario_to_yaml(scenario: Scenario) -> str:
 
 
 def _profile_lines(profile: SensorProfile) -> list[str]:
-    """sensors, chart, instruction as the file writes them; nothing for full without an instruction."""
+    """sensors, chart and instruction as the file writes them; none for full alone."""
     import json
 
     data = profile.to_data()
@@ -694,14 +776,17 @@ def _profile_lines(profile: SensorProfile) -> list[str]:
     elif "sensors" in data:
         lines.append("sensors: [" + ", ".join(data["sensors"]) + "]")
     if "chart" in data:
-        lines.append("chart: {" + ", ".join(f"{k}: {str(v).lower()}" for k, v in data["chart"].items()) + "}")
+        items = ", ".join(f"{k}: {str(v).lower()}" for k, v in data["chart"].items())
+        lines.append("chart: {" + items + "}")
     if "instruction" in data:
         lines.append(f"instruction: {json.dumps(data['instruction'], ensure_ascii=False)}")
     return lines
 
 
 def _course_lines(course: Course) -> list[str]:
-    def pos(p):
+    """The course section as the file writes it."""
+    def pos(p: tuple[float, float]) -> str:
+        """[east, north] to 0.1 m."""
         return f"[{_fmt(p[0])}, {_fmt(p[1])}]"
 
     lines = ["course:"]
@@ -711,7 +796,8 @@ def _course_lines(course: Course) -> list[str]:
     lines += [f"    {name}: {pos(p)}" for name, p in course.marks.items()]
     lines.append("  sequence:")
     for element in course.sequence:
-        names = element.marks[0] if element.kind == "round" else "[" + ", ".join(element.marks) + "]"
+        names = (element.marks[0] if element.kind == "round"
+                 else "[" + ", ".join(element.marks) + "]")
         parts = [f"{element.kind}: {names}"]
         if element.kind == "round":
             parts.append(f"side: {element.side}")
@@ -724,7 +810,14 @@ def _course_lines(course: Course) -> list[str]:
 
 
 def save_scenario(scenario: Scenario, path: Path) -> Path:
-    """Write a scenario file; it loads back to the same scenario (to 0.1 m)."""
+    """Write a scenario file; it loads back to the same scenario (to 0.1 m).
+
+    Returns:
+        The path written.
+
+    Raises:
+        ScenarioError: The scenario has no waypoints.
+    """
     path = Path(path)
     if not scenario.waypoints:
         raise ScenarioError("a scenario needs at least one waypoint")

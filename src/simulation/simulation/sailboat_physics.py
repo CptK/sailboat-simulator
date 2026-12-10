@@ -1,10 +1,37 @@
-"""
-Sailboat Physics Module
+"""The forces on the boat: sail, rudder and hull, computed fresh for every physics step.
 
-Contains the physical models for sailboat simulation:
-- Sail aerodynamics (lift/drag)
-- Rudder hydrodynamics
-- Water drag and keel resistance
+MuJoCo moves the boat; this module says what pushes it. compute_total_forces is the entry point,
+called by SailboatSimulation before each step with the boat's state, the wind and the sheet. It
+returns forces and torques that the simulation applies to the boat's joints.
+
+## The sail
+
+The sheet is a limit, not a spring: the sail angle says how far the boom may swing out, and the
+wind swings it there. The boom swings freely towards the luffing position until the sheet goes
+taut. Only a sail filled against a taut sheet drives the boat.
+
+Its lift and drag follow the angle of attack, between the apparent wind and the boom. Lift peaks
+at 25° and falls to nothing at 90°, while drag grows with the angle. Past 90° the sail only
+drags. The sideways part of the sail force also heels the boat and gives it weather helm.
+
+Within 40° of head to wind (the no-go zone, judged on the *true* wind) the sail luffs and gives
+no drive. The boat drifts back slowly and falls off: towards the side the boom is held to if it
+is out more than 10°, otherwise away from the wind. That is how a boat stuck in irons gets out.
+
+## The rudder and the hull
+
+The rudder turns the boat with a force proportional to v|v| of the water flowing past it along
+the hull. Steering therefore reverses when the boat moves backwards, and does nothing below
+0.05 m/s. The hull drags quadratically, 200 times harder sideways than forwards (the keel), and
+damps turning.
+
+## Units and frames
+
+Everything here is in the world frame and the *mathematical* convention: x east, y north, angles
+in radians from east, counterclockwise. The exceptions are the rudder and sail angles, which stay
+in degrees as commanded. SailboatSimulation converts to compass degrees at its boundary (see the
+Conventions page). Forces are nominally newtons and torques newton-metres, but the
+coefficients were tuned for believable behaviour, not measured on a real boat.
 """
 
 import numpy as np
@@ -13,72 +40,108 @@ from dataclasses import dataclass
 
 @dataclass
 class PhysicsParams:
-    """Physical parameters for the sailboat simulation."""
-    # Air properties
-    air_density: float = 1.225  # kg/m³
+    """The coefficients of the force model; the defaults are the simulated boat."""
 
-    # Sail properties
-    sail_area: float = 10.0  # m²
+    air_density: float = 1.225
+    """kg/m³."""
+
+    sail_area: float = 10.0
+    """m²."""
     lift_coefficient: float = 1.2
+    """Scales the sail's lift curve; its peak, at 25° angle of attack, is about 1.2 × 0.77."""
     drag_coefficient: float = 0.1
+    """The sail's drag at small angles of attack, below the lift peak."""
 
-    # Rudder properties
-    water_density: float = 1000.0  # kg/m³
-    rudder_area: float = 0.2  # m²
+    water_density: float = 1000.0
+    """kg/m³."""
+    rudder_area: float = 0.2
+    """m²."""
     rudder_cl: float = 1.0
-    rudder_arm: float = 1.1  # m, distance from rudder to center of rotation
+    """Rudder lift per sin(rudder angle)."""
+    rudder_arm: float = 1.1
+    """Metres from the rudder to the boat's centre of rotation."""
 
-    # Hull drag coefficients
-    drag_forward: float = 10.0  # Hull drag going forward
-    drag_lateral: float = 2000.0  # Keel prevents sideways motion (high ratio needed)
+    drag_forward: float = 10.0
+    """Hull drag per (m/s)² along the hull."""
+    drag_lateral: float = 2000.0
+    """Hull drag per (m/s)² across it: the keel. The high ratio lets the boat sail upwind."""
 
-    # Yaw damping
     yaw_damping: float = 150.0
+    """Turning resistance per rad/s of yaw rate."""
 
-    # Center of effort/resistance positions
-    sail_ce_aft: float = -0.3  # Sail CE position, aft of boat center
-    sail_ce_height: float = 2.0  # Sail CE height above waterline
-    keel_clr_aft: float = -0.2  # Center of lateral resistance
+    sail_ce_aft: float = -0.3
+    """The sail's centre of effort, in metres aft of the boat's centre (negative): weather helm."""
+    sail_ce_height: float = 2.0
+    """Height of the sail's centre of effort above the waterline, in metres: heel."""
+    keel_clr_aft: float = -0.2
+    """The keel's centre of lateral resistance, in metres aft of the boat's centre (negative)."""
 
-    # Sailing limits
-    no_go_zone: float = np.radians(140)  # Can't sail within 40° of head-to-wind
+    no_go_zone: float = np.radians(140)
+    """The bow's angle from the downwind direction beyond which the sail luffs, in radians.
+
+    140° means within 40° of head to wind.
+    """
 
 
 @dataclass
 class BoatState:
-    """Current state of the boat."""
-    heading: float  # radians
-    velocity: np.ndarray  # [vx, vy, vz] in world frame
-    boom_angle: float  # radians
-    rudder_angle: float  # degrees
-    yaw_rate: float  # rad/s
+    """What the forces depend on, read from MuJoCo every step (mathematical convention)."""
+
+    heading: float
+    """Yaw in radians: 0 = east, counterclockwise."""
+    velocity: np.ndarray
+    """[vx, vy, vz] in the world frame, m/s."""
+    boom_angle: float
+    """Radians; + = boom out to starboard."""
+    rudder_angle: float
+    """Degrees; + turns the boat to starboard."""
+    yaw_rate: float
+    """rad/s, counterclockwise."""
 
 
 @dataclass
 class WindState:
-    """Wind conditions."""
-    direction: float  # Wind coming FROM this direction (radians)
-    speed: float  # m/s
+    """The true wind."""
+
+    direction: float
+    """Where the wind blows from, in radians: 0 = from the east, counterclockwise."""
+    speed: float
+    """m/s."""
 
 
 @dataclass
 class SailControl:
-    """Sail control settings."""
-    sail_angle: float  # 0-90 degrees, max angle boom can swing out
+    """The sheet."""
+
+    sail_angle: float
+    """How far the boom may swing out, in degrees: 0 = sheeted in, 90 = fully out."""
 
 
 @dataclass
 class Forces:
-    """Forces and torques to apply to the boat."""
-    fx: float = 0.0  # World X force
-    fy: float = 0.0  # World Y force
-    yaw: float = 0.0  # Yaw torque
-    roll: float = 0.0  # Roll torque (heeling)
-    boom: float = 0.0  # Boom torque
+    """Forces and torques for the boat's joints; all zero by default."""
+
+    fx: float = 0.0
+    """Force towards east (world x)."""
+    fy: float = 0.0
+    """Force towards north (world y)."""
+    yaw: float = 0.0
+    """Torque about the vertical, counterclockwise."""
+    roll: float = 0.0
+    """Heeling torque."""
+    boom: float = 0.0
+    """Torque on the boom's hinge."""
 
 
 def get_wind_vector(wind: WindState) -> np.ndarray:
-    """Get wind velocity vector (direction wind is blowing TO, not FROM)."""
+    """The wind's velocity, pointing where it blows *to*.
+
+    Args:
+        wind: The true wind.
+
+    Returns:
+        [vx, vy, 0] in m/s.
+    """
     return np.array([
         -wind.speed * np.cos(wind.direction),
         -wind.speed * np.sin(wind.direction),
@@ -87,12 +150,12 @@ def get_wind_vector(wind: WindState) -> np.ndarray:
 
 
 def get_boat_speed(boat: BoatState) -> float:
-    """Get boat speed (magnitude of horizontal velocity)."""
+    """The boat's speed over ground, in m/s (horizontal only)."""
     return np.linalg.norm(boat.velocity[:2])
 
 
 def normalize_angle(angle: float) -> float:
-    """Normalize angle to [-pi, pi]."""
+    """The same angle in [-pi, pi], in radians."""
     return np.arctan2(np.sin(angle), np.cos(angle))
 
 
@@ -102,13 +165,20 @@ def compute_sail_forces(
     sail: SailControl,
     params: PhysicsParams
 ) -> Forces:
-    """
-    Compute forces from sail aerodynamics.
+    """The sail's forces on the boat and the wind's torque on the boom.
 
-    Uses a lift/drag model where:
-    - Lift is perpendicular to apparent wind
-    - Drag is parallel to apparent wind
-    - Coefficients vary with angle of attack
+    Lift is perpendicular to the apparent wind and drag along it, both from the angle of attack;
+    see the module docstring for the sheet, the no-go zone and how the boat gets out of irons.
+    Nothing below 0.1 m/s of apparent wind.
+
+    Args:
+        boat: The boat's state.
+        wind: The true wind.
+        sail: The sheet.
+        params: The coefficients.
+
+    Returns:
+        fx, fy, yaw (weather helm, or falling off in irons), roll (heel) and boom.
     """
     forces = Forces()
 
@@ -283,12 +353,18 @@ def compute_sail_forces(
 
 
 def compute_rudder_forces(boat: BoatState, params: PhysicsParams) -> Forces:
-    """
-    Compute turning force from rudder.
+    """The rudder's turning moment.
 
     Hydrodynamic lift proportional to V|V| of the longitudinal flow, so the
     yaw moment reverses when the boat makes sternway (steering in reverse is
     inverted, which is how a real boat backs out of irons).
+
+    Args:
+        boat: The boat's state, rudder angle included.
+        params: The coefficients.
+
+    Returns:
+        Only yaw; nothing below 0.05 m/s along the hull.
     """
     forces = Forces()
 
@@ -314,11 +390,17 @@ def compute_rudder_forces(boat: BoatState, params: PhysicsParams) -> Forces:
 
 
 def compute_water_drag(boat: BoatState, params: PhysicsParams) -> Forces:
-    """
-    Compute water resistance including keel lateral resistance.
+    """The water's resistance to the hull and keel.
 
     Uses quadratic drag model with different coefficients
     for forward motion vs lateral (keel resists sideways motion).
+
+    Args:
+        boat: The boat's state.
+        params: The coefficients.
+
+    Returns:
+        fx, fy (drag), and yaw (damping plus the keel's pivot effect).
     """
     forces = Forces()
     speed = np.linalg.norm(boat.velocity[:2])
@@ -357,7 +439,17 @@ def compute_total_forces(
     sail: SailControl,
     params: PhysicsParams
 ) -> Forces:
-    """Compute all forces acting on the boat."""
+    """Everything acting on the boat: sail, rudder and hull, summed.
+
+    Args:
+        boat: The boat's state.
+        wind: The true wind.
+        sail: The sheet.
+        params: The coefficients.
+
+    Returns:
+        The total, ready for SailboatSimulation to apply.
+    """
     sail_forces = compute_sail_forces(boat, wind, sail, params)
     rudder_forces = compute_rudder_forces(boat, params)
     drag_forces = compute_water_drag(boat, params)

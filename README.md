@@ -185,8 +185,8 @@ protocol**, one interface for MuJoCo and the Unity game, is specified in
 (`pip install -e src/sim_protocol`): the message models, a client, a Gymnasium
 environment and a starter bot for hackathon participants
 (`pytest src/sim_protocol/test`). Unity serves the protocol today; MuJoCo does
-not yet. [`src/sim_bridge`](src/sim_bridge/README.md) lets the navigation stack
-sail the Unity boat: `sim_bridge_node` takes the simulation node's place
+not yet. [`src/protocol_bridge`](src/protocol_bridge/README.md) lets the navigation stack
+sail the Unity boat: `protocol_bridge_node` takes the simulation node's place
 (`launch_graph.py sim:=unity`), and `scripts/closed_loop.py --sim unity` runs
 the same nodes deterministically against it. Unity's maps are in the catalog
 as `sprint` and `archipelago` (`scripts/export_unity_maps.py`), its courses in
@@ -197,7 +197,7 @@ as `sprint` and `archipelago` (`scripts/export_unity_maps.py`), its courses in
 A first step towards vision-language-action models: a Claude model steers the boat
 from the onboard camera image and the instruments, one course change at a time,
 and the regular controller holds each course. `scripts/llm_pilot.py` is the
-command line; the code is the `sail_pilot` package in `src/sail_pilot` (a plain
+command line; the code is the `vision_pilot` package in `src/vision_pilot` (a plain
 Python package, not built by colcon):
 
 | Module | What it holds |
@@ -210,7 +210,7 @@ Python package, not built by colcon):
 | `output.py`, `cli.py` | run directories, trajectory plot, the command line |
 
 A new pilot only needs `decide(observation) -> Decision` and `settings() -> dict`.
-Tests (no API calls): `pytest src/sail_pilot/test`.
+Tests (no API calls): `pytest src/vision_pilot/test`.
 
 ```bash
 python scripts/llm_pilot.py landgraben --target orange                  # paused: sim waits for the model

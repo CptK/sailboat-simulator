@@ -1,6 +1,6 @@
 # LQR rudder controller for the Unity game's boat (unity-sailboat, 6.5 m keelboat).
 #
-# Model and fields as in mujoco.yaml. Selected by src/sim_bridge/resource/unity_profile.yaml
+# Model and fields as in mujoco.yaml. Selected by src/protocol_bridge/resource/unity_profile.yaml
 # (lqr_config: "unity").
 
 # Measured with scripts/identify_yaw.py (rudder step tests). The boat turns

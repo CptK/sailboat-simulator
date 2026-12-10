@@ -1,3 +1,4 @@
+[](){#unity-page}
 # Sailing with Unity
 
 The Unity sailing game (`unity-sailboat`) is a simulator as well as a game:
@@ -110,11 +111,11 @@ Observation, action, reward and options are in
 ## 3. Watch the ROS stack sail the Unity boat
 
 The navigation stack (graph route planner, route follower, LQR controller)
-sails the Unity boat through `sim_bridge_node`, which stands in for the MuJoCo
+sails the Unity boat through `protocol_bridge_node`, which stands in for the MuJoCo
 simulation node: it publishes the same `/sense/*` topics from what Unity
 observes and sends `/control/*` to Unity. The stack runs unchanged, with
 parameters tuned for the bigger, slower-turning Unity boat
-(`src/sim_bridge/resource/unity_profile.yaml`).
+(`src/protocol_bridge/resource/unity_profile.yaml`).
 
 ### One click, from the Unity editor
 

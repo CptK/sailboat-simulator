@@ -1,3 +1,4 @@
+[](){#sim-protocol-page}
 # Simulator protocol
 
 Version **0.2** (draft). One small protocol that every simulator implements
@@ -636,11 +637,11 @@ listed.
 | `load.options.boat_collisions` | — (one boat) | `GameBootstrap.SetBoatCollisions` |
 | `controller: "builtin"` / `"human"` | — | `CourseAutopilot` / the keyboard's `IBoatControlSource` |
 
-The ROS adapter is `src/sim_bridge`: `sim_bridge_node` takes the place of
+The ROS adapter is `src/protocol_bridge`: `protocol_bridge_node` takes the place of
 `simulation_node` (`launch_graph.py sim:=unity scenario:=…`), steps the
 simulator in lockstep and owns the simulated clock (`/clock`), paced at
 `realtime_factor`; `scripts/closed_loop.py --sim unity` runs the same nodes
-in-process through `sim_bridge.physics.ProtocolPhysics`, deterministically.
+in-process through `protocol_bridge.physics.ProtocolPhysics`, deterministically.
 `loaded.land` reaches the planner as a map file (`maps/unity_<map>.geojson`,
 catalog name = the simulator's map name).
 

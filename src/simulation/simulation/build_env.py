@@ -1,11 +1,48 @@
+"""Build the MuJoCo model of an environment: the boat's XML plus buoys, land and overlays.
+
+build_env takes resource/sailboat.xml and adds, as XML:
+
+- buoys: an orange (or coloured) cylinder with a flag, per buoy;
+- the course line and route segments: mocap bodies that SailboatSimulation moves at runtime,
+  hidden from the onboard camera (OVERLAY_GEOM_GROUP);
+- land: each polygon extruded into a low grassy bank (visual only), plus an invisible convex
+  prism per triangle for collisions, since MuJoCo collides a mesh as its convex hull;
+- a larger water plane, when the map needs one, with the water texture kept at its usual scale.
+
+SailboatSimulation compiles the result, so a new environment is a new model.
+
+## Maps
+
+load_map_world loads a map as the graph planner does and makes a world for it: a square centred
+on the origin that holds the map's water plus a margin (at least 400 m across). Land is everything
+in that square that is not water, so the shore around a lake, islands and the area beyond a
+cropped coastline all stop the boat.
+
+```python
+from simulation.build_env import load_map_world
+from simulation.sailboat_simulation import SailboatSimulation
+
+name, water, half_size, land = load_map_world("landgraben")
+sim = SailboatSimulation(obstacles=land, world_half_size=half_size)
+```
+
+Positions are metres east and north of the map's origin, as everywhere in the stack.
+"""
+
+from __future__ import annotations
+
 import math
 import xml.etree.ElementTree as ET
 from datetime import datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from shapely.geometry import Polygon
+    from shapely.geometry.base import BaseGeometry
 
 
 def get_buoy(x: float, y: float, r: float = 1.0, g: float = 0.5, b: float = 0.0) -> str:
-    """
-    Create a buoy at the given position with the specified color.
+    """The XML body of a buoy: a cylinder with a ball, a pole and a flag in its colour.
 
     Args:
         x: East coordinate in meters.
@@ -21,25 +58,30 @@ def get_buoy(x: float, y: float, r: float = 1.0, g: float = 0.5, b: float = 0.0)
     rgba = f"{r} {g} {b} 1"
     return f'''
     <body name="mark_turn_{ts}" pos="{x} {y} 0">
-      <geom name="mark_turn_body_{ts}" type="cylinder" size="0.5 0.8" pos="0 0 0.4" rgba="{rgba}"/>
+      <geom name="mark_turn_body_{ts}" type="cylinder" size="0.5 0.8" pos="0 0 0.4"
+            rgba="{rgba}"/>
       <geom name="mark_turn_top_{ts}" type="sphere" size="0.4" pos="0 0 1.3" rgba="{rgba}"/>
-      <geom name="mark_turn_pole_{ts}" type="cylinder" size="0.05 1.0" pos="0 0 2.0" rgba="1 1 1 1"/>
-      <geom name="mark_turn_flag_{ts}" type="box" size="0.5 0.02 0.3" pos="0.4 0 2.8" rgba="{rgba}"/>
+      <geom name="mark_turn_pole_{ts}" type="cylinder" size="0.05 1.0" pos="0 0 2.0"
+            rgba="1 1 1 1"/>
+      <geom name="mark_turn_flag_{ts}" type="box" size="0.5 0.02 0.3" pos="0.4 0 2.8"
+            rgba="{rgba}"/>
     </body>
     '''
 
 
-#: Geom group for debug overlays (route, course line, wind arrow). MuJoCo's
-#: viewer shows groups 0-2 by default, so overlays stay visible there; the
-#: onboard camera switches this group off so a policy never sees them.
 OVERLAY_GEOM_GROUP = 2
+"""Geom group for debug overlays (route, course line, wind arrow).
 
-MAX_ROUTE_SEGMENTS = 20  # Maximum number of route segments that can be displayed
+MuJoCo's viewer shows groups 0-2 by default, so overlays stay visible there; the onboard camera
+switches this group off so a policy never sees them.
+"""
+
+MAX_ROUTE_SEGMENTS = 20
+"""How many route segments can be drawn; a longer route is cut off."""
 
 
 def get_route_segment_mocap(index: int) -> str:
-    """
-    Create a mocap body for a route segment (can be repositioned at runtime).
+    """The XML of a mocap body for one route segment, hidden until positioned at runtime.
 
     Args:
         index: Segment index for unique naming.
@@ -59,8 +101,7 @@ def get_route_segment_mocap(index: int) -> str:
 
 
 def get_course_line_mocap(length: float = 20.0) -> str:
-    """
-    Create a mocap body for the course line (can be repositioned at runtime).
+    """The XML of a mocap body for the course line, positioned at runtime.
 
     Args:
         length: Length of the line in meters.
@@ -80,26 +121,34 @@ def get_course_line_mocap(length: float = 20.0) -> str:
     '''
 
 
-#: Half the side length of the water plane in sailboat.xml (size="200 200 1"),
-#: and the smallest world built. Larger maps get a larger world (see
-#: world_half_size_for); land is drawn everywhere in it that is not water.
 WORLD_HALF_SIZE = 200.0
+"""Half the side length of the water plane in sailboat.xml (size="200 200 1"), in metres.
 
-#: Land kept around a map beyond its furthest edge, in metres, so the world
-#: does not visibly end at the map's border.
+Also the smallest world built. Larger maps get a larger world (see world_half_size_for); land is
+drawn everywhere in it that is not water.
+"""
+
 WORLD_MAP_MARGIN = 50.0
+"""Land kept around a map beyond its furthest edge, in metres, so the world does not visibly end
+at the map's border."""
 
-#: Size of one repeat of the water texture, in metres. Kept constant
-#: when the world grows, so the water looks the same — the tiles are what make
-#: speed and turning visible in the onboard camera.
 WATER_TILE_M = 8.0
+"""Size of one repeat of the water texture, in metres.
+
+Kept constant when the world grows, so the water looks the same: the tiles are what make speed
+and turning visible in the onboard camera.
+"""
 
 
-def world_half_size_for(water) -> float:
+def world_half_size_for(water: BaseGeometry) -> float:
     """Half the side of a square world centred on the origin that holds `water`.
 
     Args:
         water: The map's navigable water (any shapely geometry).
+
+    Returns:
+        Metres: the water's furthest reach plus WORLD_MAP_MARGIN, rounded up, and at least
+        WORLD_HALF_SIZE (also for empty water).
     """
     if water.is_empty:
         return WORLD_HALF_SIZE
@@ -108,7 +157,7 @@ def world_half_size_for(water) -> float:
     return max(WORLD_HALF_SIZE, math.ceil(reach + WORLD_MAP_MARGIN))
 
 
-def land_from_water(water, half_size: float) -> list:
+def land_from_water(water: BaseGeometry, half_size: float) -> list[Polygon]:
     """Land polygons for a map: everything in the world that is not water.
 
     That is the shore around a pond, islands, the area beyond a cropped
@@ -128,7 +177,8 @@ def land_from_water(water, half_size: float) -> list:
         return []
     return list(land.geoms) if land.geom_type == "MultiPolygon" else [land]
 
-def load_map_world(map_path: str):
+
+def load_map_world(map_path: str) -> tuple[str, BaseGeometry, float, list[Polygon]]:
     """Load a map and size the simulated world around it.
 
     The simulation node and the offline renderer both build their world with
@@ -149,16 +199,20 @@ def load_map_world(map_path: str):
     return sail_map.name, sail_map.water, half_size, land_from_water(sail_map.water, half_size)
 
 
-#: Land is a low grassy bank rising from the water plane (at z = -0.1). It is
-#: tall enough that the onboard camera, about 1.35 m above the water, sees the
-#: shoreline as a band along the horizon rather than a hairline, and low enough
-#: not to hide buoys behind it from the chase camera.
 OBSTACLE_BOTTOM = -0.1
+"""Height of the visible land's underside, in metres: the water plane.
+
+Land is a low grassy bank rising from the water. It is tall enough that the onboard camera, about
+1.35 m above the water, sees the shoreline as a band along the horizon rather than a hairline,
+and low enough not to hide buoys behind it from the chase camera.
+"""
 OBSTACLE_TOP = 0.5
+"""Height of the visible land's top, in metres."""
 OBSTACLE_RGBA = "0.35 0.55 0.25 1"
+"""The land's colour, as MuJoCo rgba."""
 
 
-def _triangulate(polygon):
+def _triangulate(polygon: Polygon) -> list[Polygon]:
     """Triangulate a polygon's face, respecting its edges and holes.
 
     A constrained Delaunay triangulation: every polygon edge is an edge of the
@@ -178,7 +232,7 @@ def _triangulate(polygon):
     return list(shapely.constrained_delaunay_triangles(polygon).geoms)
 
 
-def get_obstacle_mesh(index: int, polygon, bottom: float = OBSTACLE_BOTTOM,
+def get_obstacle_mesh(index: int, polygon: Polygon, bottom: float = OBSTACLE_BOTTOM,
                       top: float = OBSTACLE_TOP) -> tuple[str, str]:
     """Extrude a map polygon into a thin MuJoCo mesh asset plus its geom.
 
@@ -242,31 +296,36 @@ def get_obstacle_mesh(index: int, polygon, bottom: float = OBSTACLE_BOTTOM,
     return asset, geom
 
 
-#: Land collision. MuJoCo collides a mesh as its convex hull, so the visible
-#: land mesh cannot be used: the hull of "the world minus a pond" covers the
-#: pond too. Instead every triangle of the land gets its own invisible convex
-#: prism. They are far taller than the visible bank so the boat's collider,
-#: which sits at water level, always meets their side walls and never their top
-#: face — a vertical contact normal acts on none of the boat's planar degrees of
-#: freedom (x, y, yaw) and would let it slide straight through.
 COLLISION_BOTTOM = -5.0
+"""Height of the land colliders' underside, in metres.
+
+MuJoCo collides a mesh as its convex hull, so the visible land mesh cannot be used: the hull of
+"the world minus a pond" covers the pond too. Instead every triangle of the land gets its own
+invisible convex prism. They are far taller than the visible bank so the boat's collider, which
+sits at water level, always meets their side walls and never their top face: a vertical contact
+normal acts on none of the boat's planar degrees of freedom (x, y, yaw) and would let it slide
+straight through.
+"""
 COLLISION_TOP = 5.0
+"""Height of the land colliders' top, in metres."""
 
-#: contype/conaffinity bit for boat-vs-land contacts. The boat collider has it as
-#: contype, land as conaffinity, and nothing else uses it, so the boat collides
-#: with land only (buoys keep MuJoCo's default bit 1 and are not touched).
 LAND_COLLISION_BIT = 2
+"""contype/conaffinity bit for boat-vs-land contacts.
 
-#: Geom group for invisible colliders. Group 3 is hidden in MuJoCo's viewer and
-#: in every renderer here by default.
+The boat collider has it as contype, land as conaffinity, and nothing else uses it, so the boat
+collides with land only (buoys keep MuJoCo's default bit 1 and are not touched).
+"""
+
 COLLIDER_GEOM_GROUP = 3
+"""Geom group for invisible colliders; group 3 is hidden in MuJoCo's viewer and in every renderer
+here by default."""
 
-#: Triangles smaller than this (m²) are skipped: they cannot stop a boat, and a
-#: degenerate sliver can make MuJoCo's convex-hull computation fail.
 MIN_COLLISION_TRIANGLE_AREA = 1e-3
+"""Triangles smaller than this (m²) are skipped: they cannot stop a boat, and a degenerate sliver
+can make MuJoCo's convex-hull computation fail."""
 
 
-def get_land_collision(index: int, polygon) -> tuple[list[str], list[str]]:
+def get_land_collision(index: int, polygon: Polygon) -> tuple[list[str], list[str]]:
     """Invisible convex collision prisms covering a land polygon.
 
     Args:
@@ -293,10 +352,14 @@ def get_land_collision(index: int, polygon) -> tuple[list[str], list[str]]:
     return assets, geoms
 
 
-def build_env(path: str, buoys: list[tuple[float, float] | tuple[float, float, float, float, float]], include_course_line: bool = False, obstacles: list = [],
-              world_half_size: float | None = None):
-    """
-    Modify the sailboat environment XML to set buoy locations and course line.
+def build_env(
+    path: str,
+    buoys: list[tuple[float, float] | tuple[float, float, float, float, float]],
+    include_course_line: bool = False,
+    obstacles: list[Polygon] = [],
+    world_half_size: float | None = None,
+) -> str:
+    """The boat's model XML with an environment added: buoys, overlays, land and world size.
 
     Args:
         path: Path to the base sailboat XML file.
@@ -309,6 +372,12 @@ def build_env(path: str, buoys: list[tuple[float, float] | tuple[float, float, f
             get_land_collision), so it cannot sail through land.
         world_half_size: Half the side of the water plane, in metres. None keeps
             the model's own (WORLD_HALF_SIZE); larger maps need more.
+
+    Returns:
+        The model as an XML string, for mujoco.MjModel.from_xml_string.
+
+    Raises:
+        ValueError: The XML lacks the worldbody, the water plane or the asset section.
     """
     tree = ET.parse(path)
     root = tree.getroot()

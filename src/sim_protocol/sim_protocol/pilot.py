@@ -1,14 +1,16 @@
 """Steer by heading: the navigation stack's controller between your bot and the boat.
 
-    from sim_protocol import SimClient
-    from sim_protocol.pilot import Autopilot
+```python
+from sim_protocol import SimClient
+from sim_protocol.pilot import Autopilot
 
-    with SimClient() as sim:
-        sim.load("sprint", boats=["me"])
-        pilot = Autopilot(sim)                       # the controller for this simulator's boat
-        obs = sim.reset()
-        while not obs.boats["me"].race.finished:
-            obs = pilot.step(0.5, {"me": 245.0})     # sail a compass heading of 245 deg for 0.5 s
+with SimClient() as sim:
+    sim.load("sprint", boats=["me"])
+    pilot = Autopilot(sim)                       # the controller for this simulator's boat
+    obs = sim.reset()
+    while not obs.boats["me"].race.finished:
+        obs = pilot.step(0.5, {"me": 245.0})     # sail a compass heading of 245 deg for 0.5 s
+```
 
 Your bot decides a heading (and, if it wants, the sail); the autopilot turns it
 into rudder and sail, as the ROS stack's controller_node does from
@@ -33,24 +35,35 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from sim_protocol.messages import Action, BoatState, Observation
+from types import ModuleType
+from typing import TYPE_CHECKING
 
-#: Seconds between controller updates in `Autopilot.step` (the stack's bridge steps the same).
+from sim_protocol.messages import Action, BoatLimits, BoatState, Observation
+
+if TYPE_CHECKING:
+    from sim_protocol.client import SimClient
+
 CONTROL_PERIOD = 0.04
+"""Seconds between controller updates in `Autopilot.step` (protocol_bridge steps the same)."""
 
-#: The LQR config (src/controller/resource/lqr/<name>.yaml) for each simulator's boat (hello.simulator).
 LQR_CONFIGS = {"unity-sailboat": "unity", "mujoco": "mujoco"}
+"""The LQR config (src/controller/resource/lqr/<name>.yaml) for each simulator's boat, by
+hello.simulator."""
 
 
-def _import_controller():
-    """controller.lqr, .sail_controller, .utils: installed, or from this repository's src/controller."""
+def _import_controller() -> tuple[ModuleType, ModuleType, ModuleType]:
+    """controller.lqr, .sail_controller, .utils: installed, or from the repository's src/controller.
+
+    Raises:
+        ImportError: Neither is there.
+    """
     try:
         from controller import lqr, sail_controller, utils
     except ImportError:
         source = Path(__file__).resolve().parents[2] / "controller"
         if not (source / "controller" / "lqr.py").is_file():
-            raise ImportError("sim_protocol.pilot needs the navigation stack's controller (src/controller "
-                              "in the sailboat-simulator repository)") from None
+            raise ImportError("sim_protocol.pilot needs the navigation stack's controller "
+                              "(src/controller in the sailboat-simulator repository)") from None
         sys.path.insert(0, str(source))
         from controller import lqr, sail_controller, utils
     return lqr, sail_controller, utils
@@ -63,15 +76,24 @@ class HeadingController:
         lqr_config: The boat's LQR config: a name in src/controller/resource/lqr/ ("unity",
             "mujoco") or a path to a YAML file.
         limits: The boat's limits (`loaded.boats[i].limits`): the commands are clipped to them.
+            None: the protocol's ranges.
+
+    Raises:
+        ImportError: The controller or scipy is missing.
     """
 
-    def __init__(self, lqr_config: str | Path = "unity", limits: Any = None):
+    def __init__(self, lqr_config: str | Path = "unity", limits: BoatLimits | None = None) -> None:
         lqr, sail, utils = _import_controller()
         self._info_type = utils.ControllerInfo
         self.rudder_controller = lqr.LQRController(lqr.load_lqr_config(lqr_config))
+        """controller.lqr.LQRController with the boat's config."""
         self.sail_controller = sail.SailController()
-        self.rudder_max = float(limits.rudder_max) if limits is not None else 45.0
-        self.boom_range = tuple(limits.boom_range) if limits is not None else (0.0, 90.0)
+        """controller.sail_controller.SailController: the trim table."""
+        self.rudder_max: float = float(limits.rudder_max) if limits is not None else 45.0
+        """Degrees either way the rudder is clipped to."""
+        self.boom_range: tuple[float, float] = (tuple(limits.boom_range) if limits is not None
+                                                else (0.0, 90.0))
+        """Degrees the sail is clipped to."""
 
     def rudder(self, boat: BoatState, heading: float) -> float:
         """The rudder (degrees, + = right) that turns `boat` to compass `heading` and holds it."""
@@ -91,7 +113,13 @@ class HeadingController:
         return max(low, min(high, sail))
 
     def command(self, boat: BoatState, heading: float, sail: float | None = None) -> Action:
-        """The action for `boat` to sail `heading`; `sail` (degrees) instead of the trim table if given."""
+        """The action for `boat` to sail `heading`.
+
+        Args:
+            boat: The boat's state.
+            heading: Compass degrees.
+            sail: Degrees, instead of the trim table; None uses the table.
+        """
         return Action(rudder=round(self.rudder(boat, heading), 3),
                       sail=round(self.sail(boat) if sail is None else sail, 3))
 
@@ -112,9 +140,14 @@ class Autopilot:
 
     A boat left out keeps the last command it was given. A heading holds until
     another command replaces it.
+
+    Raises:
+        RuntimeError: No scenario is loaded, or the session is in real time.
+        ImportError: The controller or scipy is missing.
     """
 
-    def __init__(self, sim, lqr_config: str | Path | None = None, control_period: float = CONTROL_PERIOD):
+    def __init__(self, sim: SimClient, lqr_config: str | Path | None = None,
+                 control_period: float = CONTROL_PERIOD) -> None:
         if sim.loaded is None:
             raise RuntimeError("Autopilot: load a scenario first")
         if getattr(sim, "mode", "lockstep") != "lockstep":
@@ -122,13 +155,24 @@ class Autopilot:
         if lqr_config is None:
             simulator = sim.hello.simulator if sim.hello is not None else ""
             lqr_config = LQR_CONFIGS.get(simulator, "unity")
-        self.sim = sim
-        self.control_period = control_period
-        self.controllers = {b.id: HeadingController(lqr_config, b.limits)
-                            for b in sim.loaded.boats if b.controller == "external"}
+        self.sim: SimClient = sim
+        """The session it steps."""
+        self.control_period: float = control_period
+        """Simulated seconds between controller updates (rounded to whole ticks)."""
+        self.controllers: dict[str, HeadingController] = {
+            b.id: HeadingController(lqr_config, b.limits)
+            for b in sim.loaded.boats if b.controller == "external"}
+        """A controller per boat the client sails."""
         self.commands: dict[str, Any] = {}
+        """The command each boat holds: a heading (with an optional sail) or rudder and sail."""
 
     def _parse(self, boat: str, command: Any) -> Any:
+        """A command as held: {"heading", "sail"} for a heading, else as given.
+
+        Raises:
+            KeyError: A boat this client does not sail.
+            ValueError: A heading command with other keys.
+        """
         if boat not in self.controllers:
             raise KeyError(f"Autopilot: {boat!r} is not a boat this client sails")
         if isinstance(command, (int, float)):
@@ -136,28 +180,37 @@ class Autopilot:
         if isinstance(command, Mapping) and "heading" in command:
             unknown = set(command) - {"heading", "sail"}
             if unknown:
-                raise ValueError(f"Autopilot: a heading command takes heading and sail, not {sorted(unknown)}")
+                raise ValueError(
+                    f"Autopilot: a heading command takes heading and sail, not {sorted(unknown)}")
             return {"heading": float(command["heading"]),
                     "sail": None if command.get("sail") is None else float(command["sail"])}
         return command                                      # direct: rudder and sail
 
     def _actions(self, obs: Observation) -> dict[str, Any]:
+        """Every held command as an action for this observation."""
         actions = {}
         for boat, command in self.commands.items():
-            if isinstance(command, dict) and "heading" in command and set(command) <= {"heading", "sail"}:
-                actions[boat] = self.controllers[boat].command(obs.boats[boat], command["heading"], command["sail"])
+            if (isinstance(command, dict) and "heading" in command
+                    and set(command) <= {"heading", "sail"}):
+                actions[boat] = self.controllers[boat].command(obs.boats[boat], command["heading"],
+                                                               command["sail"])
             else:
                 actions[boat] = command
         return actions
 
     def step(self, seconds: float, commands: Mapping[str, Any] | None = None) -> Observation:
-        """Apply `commands`, then advance `seconds`, updating rudder and sail every control period.
+        """Apply the commands, then advance, updating rudder and sail every control period.
 
-        Returns the last observation, its `events` those of the whole step.
+        Args:
+            seconds: Simulated seconds to advance.
+            commands: Boat id to command (see the class docstring); boats left out keep theirs.
+
+        Returns:
+            The last observation, its `events` those of the whole step.
         """
         for boat, command in (commands or {}).items():
             self.commands[boat] = self._parse(boat, command)
-        obs = self.sim.observe()                            # the state now, however the bot got here
+        obs = self.sim.observe()                    # the state now, however the bot got here
         tick = self.sim.hello.tick if self.sim.hello is not None else 0.02
         period = max(tick, round(self.control_period / tick) * tick)
         n = max(1, round(seconds / period))

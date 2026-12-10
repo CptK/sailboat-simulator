@@ -37,13 +37,16 @@ def _arc_contains(start: float, end: float, bearing: float) -> bool:
 class ManeuverAction(ABC):
     """Base class for a maneuver: a turn the boat cannot simply be pointed at.
 
-    Attributes:
-        target_heading: The heading to end up on.
-        current_heading: The boat's heading as last reported.
-        heading_tolerance: How close counts as arrived, in degrees.
-        complete: Whether the maneuver has finished.
-        clockwise: Which way the turn goes.
-        current_command: The heading currently being commanded.
+    Create one when the turn starts, call step with the boat's heading every steering step and
+    steer the heading it returns, until it returns None (arrived). Check is_stuck along the way.
+    All headings are compass degrees.
+
+    ```python
+    tack = TackManeuver(target_heading=300.0, current_heading=40.0, heading_step_size=0.0,
+                        wind_direction=0.0, command_step_size_multiplier=0.0,
+                        heading_tolerance=2.0)
+    command = tack.step(current_heading=35.0)   # 300.0: steer straight at the target
+    ```
     """
 
     def __init__(
@@ -88,7 +91,8 @@ class ManeuverAction(ABC):
             return None
 
         self._current_heading = current_heading
-        if abs(_signed_difference(self._target_heading, current_heading)) <= self._heading_tolerance:
+        error = _signed_difference(self._target_heading, current_heading)
+        if abs(error) <= self._heading_tolerance:
             self._complete = True
             return None
 
@@ -109,26 +113,32 @@ class ManeuverAction(ABC):
 
     @property
     def current_command(self) -> float:
+        """The heading last commanded, degrees."""
         return self._current_command
 
     @property
     def target_heading(self) -> float:
+        """The heading to end up on, degrees."""
         return self._target_heading
 
     @property
     def current_heading(self) -> float:
+        """The boat's heading as last reported, degrees."""
         return self._current_heading
 
     @property
     def heading_tolerance(self) -> float:
+        """How close to the target heading counts as arrived, degrees."""
         return self._heading_tolerance
 
     @property
     def clockwise(self) -> bool:
+        """Whether the turn goes clockwise (to starboard), decided at the start."""
         return self._clockwise
 
     @property
     def complete(self) -> bool:
+        """Whether the boat has arrived on the target heading."""
         return self._complete
 
 
@@ -170,6 +180,7 @@ class TackManeuver(ManeuverAction):
         self._started_on_port = self._is_on_port_tack(current_heading)
 
     def step(self, current_heading: float) -> float | None:
+        """As ManeuverAction.step, also counting the step for is_stuck."""
         self._steps_taken += 1
         return super().step(current_heading)
 
@@ -183,6 +194,7 @@ class TackManeuver(ManeuverAction):
         return (self._wind_direction - heading) % 360 > 180
 
     def _turn_clockwise(self) -> bool:
+        """The short way round."""
         return _signed_difference(self._target_heading, self._current_heading) > 0
 
 
@@ -195,10 +207,11 @@ class JibeManeuver(ManeuverAction):
     until the stern is through, then at the target.
     """
 
-    #: How close to dead downwind counts as through, in degrees.
     THROUGH_DOWNWIND = 25.0
+    """How close to dead downwind counts as through, in degrees."""
 
     def _command_for(self, current_heading: float) -> float:
+        """Dead downwind until the stern is through, if the short way would cross the wind."""
         downwind = (self._wind_direction + 180.0) % 360.0
 
         # Only detour via downwind when the short way would cross the wind —
@@ -216,4 +229,5 @@ class JibeManeuver(ManeuverAction):
         return False
 
     def _turn_clockwise(self) -> bool:
+        """Away from the wind."""
         return (self._current_heading - self._wind_direction) % 360 < 180

@@ -21,6 +21,17 @@ the model, not in qpos or mocap, and the minimap draws it too).
 
 That is everything rendering reads from the simulation: given the model, a
 frame is fully determined by qpos and mocap.
+
+The file is an .npz: a JSON "meta" entry (format version, map, rate, render settings, and per
+segment its scene and routes) and the arrays time_<i>, qpos_<i>, mocap_pos_<i>, mocap_quat_<i>
+and collision_<i> per segment i. Recordings of another FORMAT_VERSION are refused.
+
+```python
+from simulation.recording import Recording
+
+recording = Recording.load("runs/my_course_2026-11-05_14-07-12/recording.npz")
+print(recording.frame_count, len(recording.segments), recording.map_path)
+```
 """
 
 from __future__ import annotations
@@ -28,23 +39,31 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-#: File format version, stored in the recording.
+if TYPE_CHECKING:
+    import mujoco
+
 FORMAT_VERSION = 1
+"""File format version, stored in the recording; load refuses any other."""
 
 
 @dataclass
 class Scene:
     """What a segment's MuJoCo model is built from (an /env/create message)."""
 
-    #: (east, north, r, g, b) per buoy, colour channels in [0, 1].
     buoys: list[tuple[float, float, float, float, float]]
+    """(east, north, r, g, b) per buoy, colour channels in [0, 1]."""
     boat_east: float
+    """The boat's start, metres east."""
     boat_north: float
+    """The boat's start, metres north."""
     wind_direction: float
+    """Compass degrees the wind blows from."""
     wind_speed: float
+    """m/s."""
 
 
 @dataclass
@@ -52,40 +71,58 @@ class Segment:
     """The frames recorded in one environment."""
 
     scene: Scene
+    """What the segment's model is built from."""
     time: list[float] = field(default_factory=list)
+    """Per frame: simulated seconds since the node started."""
     qpos: list[np.ndarray] = field(default_factory=list)
+    """Per frame: MuJoCo's joint positions (data.qpos)."""
     mocap_pos: list[np.ndarray] = field(default_factory=list)
+    """Per frame: the overlay markers' positions (data.mocap_pos)."""
     mocap_quat: list[np.ndarray] = field(default_factory=list)
+    """Per frame: the overlay markers' orientations (data.mocap_quat)."""
     collision: list[bool] = field(default_factory=list)
-    #: (index of the first frame it applies to, waypoints) per route change.
+    """Per frame: whether the boat touched land."""
     routes: list[tuple[int, list[tuple[float, float]]]] = field(default_factory=list)
+    """(index of the first frame it applies to, waypoints) per route change."""
 
 
 @dataclass
 class Recording:
     """A whole run: the settings to render it with, and its segments.
 
-    Attributes:
-        map_path: The map the run used (its land is part of every model).
-        rate: Frames recorded per simulated second.
-        render: Rendering settings of the run (video size, insets), used as
-            defaults by the renderer.
-        segments: One per environment, in order.
+    The simulation node fills it while it runs (start_segment on every /env/create, add_frame,
+    set_route) and saves it on shutdown; render_video loads it.
     """
 
     map_path: str
+    """The map the run used (its land is part of every model); empty for open water."""
     rate: float
+    """Frames recorded per simulated second."""
     render: dict
+    """Rendering settings of the run, used as defaults by the renderer.
+
+    fps, width, height, onboard_inset_scale, minimap_inset_scale and minimap_view_size, as the
+    simulation node's parameters of the same names.
+    """
     segments: list[Segment] = field(default_factory=list)
+    """One per environment, in order."""
 
     # --- recording -----------------------------------------------------------
 
-    def start_segment(self, scene: Scene):
+    def start_segment(self, scene: Scene) -> None:
         """Begin recording in a new environment."""
         self.segments.append(Segment(scene=scene))
 
-    def add_frame(self, sim_time: float, data, collision: bool):
-        """Record the state of MuJoCo ``data`` as the next frame."""
+    def add_frame(self, sim_time: float, data: mujoco.MjData, collision: bool) -> None:
+        """Record the state of MuJoCo ``data`` as the next frame.
+
+        Ignored before the first segment has started.
+
+        Args:
+            sim_time: Simulated seconds.
+            data: The simulation's MjData.
+            collision: Whether the boat touches land.
+        """
         if not self.segments:
             return
         seg = self.segments[-1]
@@ -95,7 +132,7 @@ class Recording:
         seg.mocap_quat.append(np.array(data.mocap_quat, dtype=np.float32))
         seg.collision.append(bool(collision))
 
-    def set_route(self, waypoints: list[tuple[float, float]]):
+    def set_route(self, waypoints: list[tuple[float, float]]) -> None:
         """The route drawn from the next recorded frame on; empty clears it."""
         if not self.segments:
             return
@@ -104,11 +141,12 @@ class Recording:
 
     @property
     def frame_count(self) -> int:
+        """Frames recorded, over all segments."""
         return sum(len(seg.time) for seg in self.segments)
 
     # --- files ---------------------------------------------------------------
 
-    def save(self, path: str):
+    def save(self, path: str) -> None:
         """Write the recording to ``path`` (.npz), atomically."""
         meta = {
             "version": FORMAT_VERSION,
@@ -134,7 +172,13 @@ class Recording:
         os.replace(tmp, path)
 
     @classmethod
-    def load(cls, path: str) -> "Recording":
+    def load(cls, path: str) -> Recording:
+        """Read a recording that save wrote.
+
+        Raises:
+            ValueError: It is of another FORMAT_VERSION.
+            OSError: It cannot be read.
+        """
         with np.load(path, allow_pickle=False) as npz:
             meta = json.loads(str(npz["meta"]))
             if meta.get("version") != FORMAT_VERSION:
@@ -156,7 +200,8 @@ class Recording:
         return recording
 
 
-def _stack(rows: list[np.ndarray], dtype) -> np.ndarray:
+def _stack(rows: list[np.ndarray], dtype: type) -> np.ndarray:
+    """The rows as one array of dtype; an empty (0, 0) array if there are none."""
     if rows:
         return np.stack(rows).astype(dtype)
     return np.zeros((0, 0), dtype=dtype)

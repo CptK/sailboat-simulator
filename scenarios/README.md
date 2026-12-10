@@ -160,7 +160,7 @@ axes:
 - plus an optional **instruction**, the task in words.
 
 The program that holds the connection (the harness: `SailEnv`,
-`sim_bridge_node`, a hackathon runner) keeps the full state. It judges the
+`protocol_bridge_node`, a hackathon runner) keeps the full state. It judges the
 race, computes rewards and checks tasks from it, and hands the policy only
 what the scenario allows. One definition serves every way in:
 [`sim_protocol/sensors.py`](../src/sim_protocol/sim_protocol/sensors.py)

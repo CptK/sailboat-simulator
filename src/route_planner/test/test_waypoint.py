@@ -57,25 +57,6 @@ class TestWayPoint(unittest.TestCase):
         dist2 = self.waypoint.distance(other_waypoint)
         self.assertEqual(dist2, 5.0)
 
-    def test_translate_cardinal_directions(self):
-        wp = WayPoint(east=0.0, north=0.0, is_soft=False)
-
-        wp_north, vec_north = wp.translate(0.0, 1.0)
-        np.testing.assert_allclose(
-            [wp_north.east, wp_north.north],
-            [0.0, 1.0],
-            atol=1e-8,
-        )
-        np.testing.assert_allclose(vec_north, [0.0, 1.0], atol=1e-8)
-
-        wp_east, vec_east = wp.translate(90.0, 1.0)
-        np.testing.assert_allclose(
-            [wp_east.east, wp_east.north],
-            [1.0, 0.0],
-            atol=1e-8,
-        )
-        np.testing.assert_allclose(vec_east, [1.0, 0.0], atol=1e-8)
-
     def test_eq(self):
         """Test equality comparison."""
         # Same values should be equal

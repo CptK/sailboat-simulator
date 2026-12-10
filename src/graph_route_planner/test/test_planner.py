@@ -17,7 +17,7 @@ from graph_route_planner.planner import (
     select_navigable,
 )
 from graph_route_planner.sailing import SailingModel
-from graph_route_planner.scenario import synthetic
+from synthetic_basin import synthetic
 
 
 @pytest.fixture

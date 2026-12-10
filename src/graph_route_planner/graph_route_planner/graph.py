@@ -1,4 +1,31 @@
-"""Building and searching the visibility graph over navigable water."""
+"""Building and searching the visibility graph over navigable water.
+
+The planner turns "sail from here to there" into a shortest-path search. The graph's nodes are
+candidate waypoints on the water, and an edge u → v is a straight leg the boat can sail: it stays
+clear of land and is not inside the no-go zone. Its cost is the time the leg takes in the current
+wind. The fastest route is the cheapest path. Building the graph goes in five steps, which is
+also the order of this file:
+
+1. **Navigable area** (`navigable_area`): the water shrunk by a safety margin, so any leg inside it
+   keeps the boat that far from land.
+2. **Nodes** (`extract_nodes`, `extract_grid_nodes`, `merge_nearby_nodes`): every corner of the
+   navigable area, since the shortest way round an island touches its corners, plus a grid over
+   open water, since a boat beating upwind needs tacking points away from land. Nodes closer
+   together than a threshold are merged.
+3. **Visibility** (`visible_pairs`, `visible_from`): which pairs of nodes a straight leg connects
+   without touching land. This is the expensive part, O(n²), and it does not depend on the wind,
+   so the planner caches it per map.
+4. **Costs** (`cost_pairs`, `build_graph`): each visible pair becomes up to two directed edges,
+   costed with the sailing model for the current wind. A leg can be sailable one way and inside
+   the no-go zone the other. `escape_edges` adds the special edges out of the shore margin for a
+   boat that has drifted into it.
+5. **Search** (`prune_graph`, `dijkstra`): optionally drop edges that lead away from the goal,
+   then find the cheapest path.
+
+All positions are (east, north) metres in the map's local frame; costs are sailing times in the
+sailing model's units (metres per polar speed unit, only ratios matter), plus a fixed charge per
+leg if `segment_cost` is set.
+"""
 
 import heapq
 import logging
@@ -6,7 +33,8 @@ import math
 
 import numpy as np
 import shapely
-from shapely.geometry import LineString, Point
+from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.prepared import prep
 
 from graph_route_planner.geometry import polygons_of
@@ -14,8 +42,21 @@ from graph_route_planner.sailing import SailingModel
 
 log = logging.getLogger(__name__)
 
+Position = tuple[float, float]
+"""A point in the map's local frame: (east, north) in metres. Nodes are positions."""
 
-def navigable_area(water, margin: float):
+Graph = dict[Position, dict[Position, float]]
+"""Directed adjacency: node -> {neighbour: cost of the leg}, cost in the sailing model's time units
+(plus the per-leg charge, if any)."""
+
+Water = Polygon | MultiPolygon
+"""An area of water: one body, or several disjoint ones."""
+
+
+# ── 1. Navigable area ──────────────────────────────────────────────────────────
+
+
+def navigable_area(water: Water, margin: float) -> BaseGeometry:
     """
     Shrink the water by `margin` to keep the boat off everything solid.
 
@@ -33,62 +74,57 @@ def navigable_area(water, margin: float):
     clearance is still at least `margin`. Corners sharper than the mitre
     limit are bevelled at twice the margin, which keeps the same guarantee
     without long spikes into narrow inlets.
+
+    Returns:
+        The eroded water: a Polygon, a MultiPolygon if it split, or empty if nothing is left.
     """
     return water.buffer(-margin, join_style="mitre", mitre_limit=2.0)
 
 
-def extract_nodes(start, goal, navigable, grid_spacing: float = 15.0) -> list:
+# ── 2. Nodes ───────────────────────────────────────────────────────────────────
+
+def extract_nodes(start: Position, goal: Position, navigable: BaseGeometry,
+                  grid_spacing: float = 15.0) -> list[Position]:
+    """The graph's nodes for one route: start and goal first, then the map's own nodes.
+
+    The map's own nodes are every vertex of the navigable area (shoreline and island corners) and
+    a regular grid of open-water points (tacking waypoints). Grid points outside the navigable
+    area are dropped. The grid is sized to the area itself, so it adapts to whatever map was
+    loaded. Start and goal come first because `merge_nearby_nodes` protects the first two.
+
+    Args:
+        start: Where the route starts.
+        goal: Where it ends.
+        navigable: The area to cover.
+        grid_spacing: Spacing of the open-water grid, in metres.
+
+    Returns:
+        ``[start, goal, *corners, *grid points]``.
     """
-    Graph nodes:
-      - start and goal
-      - every vertex of the navigable area  (shoreline and island corners)
-      - a regular grid of open-water points (for tacking waypoints)
-
-    Grid points outside the navigable area are dropped. The grid is sized to
-    the area itself, so it adapts to whatever map was loaded.
-    """
-    nodes = [start, goal]
-
-    for poly in polygons_of(navigable):
-        nodes.extend(tuple(c) for c in list(poly.exterior.coords)[:-1])
-        for hole in poly.interiors:
-            nodes.extend(tuple(c) for c in list(hole.coords)[:-1])
-
-    if navigable.is_empty:
-        return nodes
-
-    inside = prep(navigable)
-    x0, y0, x1, y1 = navigable.bounds
-    x = x0
-    while x <= x1:
-        y = y0
-        while y <= y1:
-            if inside.covers(Point(x, y)):
-                nodes.append((x, y))
-            y += grid_spacing
-        x += grid_spacing
-
-    return nodes
+    return [start, goal, *extract_grid_nodes(navigable, grid_spacing)]
 
 
-def segment_is_clear(p1, p2, navigable) -> bool:
-    """True iff the whole leg stays inside the navigable area."""
-    return navigable.covers(LineString([p1, p2]))
+def merge_nearby_nodes(nodes: list[Position], navigable: BaseGeometry, threshold: float = 3.0,
+                       protected: int = 2) -> list[Position]:
+    """Merge nodes that are closer than `threshold` metres apart.
 
+    Nodes are grouped into clusters, each node joining a cluster if it is within `threshold` of
+    any member (so a chain of close nodes becomes one cluster). Each cluster is replaced by its
+    centroid, or, if the centroid lies outside the navigable area (e.g. across a narrow inlet), by
+    the first member that lies inside.
 
-def merge_nearby_nodes(nodes: list, navigable, threshold: float = 3.0,
-                       protected: int = 2) -> list:
-    """
-    Merge nodes that are closer than `threshold` units apart.
+    This reduces graph size significantly when grid nodes cluster near the shoreline or when a
+    hand-drawn outline has many closely spaced vertices. The greedy clustering is O(n²).
 
-    Strategy:
-      - Build clusters of mutually-close nodes
-      - Replace each cluster with a single representative node
-      - Choose the representative as the cluster centroid, but verify it's
-        still inside the navigable area (if not, use the closest valid node)
+    Args:
+        nodes: The nodes to merge.
+        navigable: The area the representatives must lie in.
+        threshold: Merge distance in metres; 0 or less returns `nodes` unchanged.
+        protected: How many nodes at the front are never merged: 2 keeps start and goal (as
+            `extract_nodes` puts them first), 0 for a node set without them.
 
-    This reduces graph size significantly when grid nodes cluster near the
-    shoreline or when a hand-drawn outline has many closely-spaced vertices.
+    Returns:
+        The protected nodes, then one node per cluster.
     """
     if threshold <= 0:
         return nodes
@@ -151,11 +187,11 @@ def merge_nearby_nodes(nodes: list, navigable, threshold: float = 3.0,
     return merged
 
 
-def extract_grid_nodes(navigable, grid_spacing: float = 15.0) -> list:
+def extract_grid_nodes(navigable: BaseGeometry, grid_spacing: float = 15.0) -> list[Position]:
     """The map's own nodes: shoreline and island corners, plus an open-water grid.
 
-    Identical to `extract_nodes` minus the start and goal, so the result depends
-    only on the map and the spacing — which is what makes it worth caching.
+    `extract_nodes` without the start and goal, so the result depends only on the map and the
+    spacing, which is what makes it worth caching.
 
     Args:
         navigable: The area to cover.
@@ -164,7 +200,7 @@ def extract_grid_nodes(navigable, grid_spacing: float = 15.0) -> list:
     Returns:
         Nodes as ``(east, north)`` tuples.
     """
-    nodes: list = []
+    nodes: list[Position] = []
 
     for poly in polygons_of(navigable):
         nodes.extend(tuple(c) for c in list(poly.exterior.coords)[:-1])
@@ -188,13 +224,18 @@ def extract_grid_nodes(navigable, grid_spacing: float = 15.0) -> list:
     return nodes
 
 
-#: Candidate pairs tested per block. Bounds peak memory: the whole upper
-#: triangle of a 6000-node graph is 18M pairs, which is worth chunking.
-_PAIR_BLOCK = 2_000_000
+# ── 3. Visibility ──────────────────────────────────────────────────────────────
+
+_PAIR_BLOCK: int = 2_000_000
+"""Candidate pairs tested per block.
+
+Bounds peak memory: the whole upper triangle of a 6000-node graph is 18M pairs, which is worth
+chunking.
+"""
 
 
-def visible_pairs(nodes: list, navigable, max_leg_distance: float,
-                  min_leg_distance: float = 0.0, inside=None) -> list:
+def visible_pairs(nodes: list[Position], navigable: BaseGeometry, max_leg_distance: float,
+                  min_leg_distance: float = 0.0) -> list[tuple[int, int]]:
     """Which node pairs are within the leg bounds and clear of land.
 
     This is the expensive half of building a graph — O(n^2) `covers` calls — and
@@ -207,7 +248,6 @@ def visible_pairs(nodes: list, navigable, max_leg_distance: float,
         navigable: The area legs must stay inside.
         max_leg_distance: Longest leg to consider, in metres.
         min_leg_distance: Shortest leg to consider, in metres. 0 disables.
-        inside: A prepared `navigable`, if the caller already has one.
 
     Returns:
         Index pairs ``(i, j)`` with ``i < j``. Indices rather than coordinates,
@@ -248,7 +288,7 @@ def visible_pairs(nodes: list, navigable, max_leg_distance: float,
     return list(zip(i.tolist(), j.tolist()))
 
 
-def _segments(starts, ends):
+def _segments(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
     """Build one LineString per row of `starts`/`ends`, in one call.
 
     Args:
@@ -264,8 +304,8 @@ def _segments(starts, ends):
     return shapely.linestrings(coords, indices=np.repeat(np.arange(len(starts)), 2))
 
 
-def visible_from(point, nodes: list, navigable, max_leg_distance: float,
-                 min_leg_distance: float = 0.0, inside=None) -> list:
+def visible_from(point: Position, nodes: list[Position], navigable: BaseGeometry,
+                 max_leg_distance: float, min_leg_distance: float = 0.0) -> list[int]:
     """Which nodes one extra point can see. O(n), not O(n^2).
 
     Attaching the boat and its goal to a cached graph costs one pass each,
@@ -277,7 +317,6 @@ def visible_from(point, nodes: list, navigable, max_leg_distance: float,
         navigable: The area legs must stay inside.
         max_leg_distance: Longest leg to consider, in metres.
         min_leg_distance: Shortest leg to consider, in metres.
-        inside: A prepared `navigable`, if the caller already has one.
 
     Returns:
         Indices into `nodes` that `point` can reach directly.
@@ -299,10 +338,14 @@ def visible_from(point, nodes: list, navigable, max_leg_distance: float,
     return index[clear].tolist()
 
 
-def escape_edges(point, nodes: list, body, navigable, model: SailingModel,
+# ── 4. Costs ───────────────────────────────────────────────────────────────────
+
+def escape_edges(point: Position, nodes: list[Position], body: Polygon,
+                 navigable: BaseGeometry, model: SailingModel,
                  max_leg_distance: float, min_leg_distance: float = 0.0,
                  segment_cost: float = 0.0, shore_penalty: float = 0.0,
-                 heading: float | None = None, max_turn: float = 180.0) -> dict:
+                 heading: float | None = None,
+                 max_turn: float = 180.0) -> dict[Position, float]:
     """Costed edges out of the shore strip, for a point the margin excludes.
 
     A boat that has drifted inside the margin cannot see any graph node through
@@ -384,8 +427,8 @@ def escape_edges(point, nodes: list, body, navigable, model: SailingModel,
     return {nodes[i]: float(c) for i, c in zip(index.tolist(), costs)}
 
 
-def _no_maneuver_needed(starts, ends, heading: float, wind_bearing: float,
-                        max_turn: float):
+def _no_maneuver_needed(starts: np.ndarray, ends: np.ndarray, heading: float,
+                        wind_bearing: float, max_turn: float) -> np.ndarray:
     """Which legs the boat can turn onto from `heading` without tacking or jibing.
 
     The headings with the wind on one side form an open half-circle, so the
@@ -402,14 +445,16 @@ def _no_maneuver_needed(starts, ends, heading: float, wind_bearing: float,
     Returns:
         A boolean array of shape (n,).
     """
-    legs = np.degrees(np.arctan2(ends[:, 0] - starts[:, 0], ends[:, 1] - starts[:, 1])) % 360.0
-    same_tack = ((wind_bearing - legs) % 360.0 < 180.0) == ((wind_bearing - heading) % 360.0 < 180.0)
+    dx, dy = ends[:, 0] - starts[:, 0], ends[:, 1] - starts[:, 1]
+    legs = np.degrees(np.arctan2(dx, dy)) % 360.0
+    wind_on_port = (wind_bearing - legs) % 360.0 < 180.0
+    same_tack = wind_on_port == ((wind_bearing - heading) % 360.0 < 180.0)
     turn = np.abs((legs - heading + 180.0) % 360.0 - 180.0)
     return same_tack & (turn <= max_turn)
 
 
-def cost_pairs(nodes: list, pairs: list, model: SailingModel,
-               segment_cost: float = 0.0) -> dict:
+def cost_pairs(nodes: list[Position], pairs: list[tuple[int, int]], model: SailingModel,
+               segment_cost: float = 0.0) -> Graph:
     """Turn visible pairs into a directed adjacency costed for one wind.
 
     A pair is undirected but an edge is not: a leg may be sailable one way and
@@ -427,7 +472,7 @@ def cost_pairs(nodes: list, pairs: list, model: SailingModel,
         The charge shapes the search only — `Route.duration` reports the boat's
         true sailing time, with no penalty in it.
     """
-    graph: dict = {n: {} for n in nodes}
+    graph: Graph = {n: {} for n in nodes}
     if not pairs:
         return graph
 
@@ -453,10 +498,10 @@ def cost_pairs(nodes: list, pairs: list, model: SailingModel,
     return graph
 
 
-def build_graph(nodes: list, navigable, model: SailingModel,
+def build_graph(nodes: list[Position], navigable: BaseGeometry, model: SailingModel,
                 max_leg_distance: float = 60.0,
                 min_leg_distance: float = 0.0,
-                segment_cost: float = 0.0) -> dict:
+                segment_cost: float = 0.0) -> Graph:
     """Build the directed visibility graph over the navigable area.
 
     An edge u->v exists only if its length is within the leg bounds, the leg
@@ -471,6 +516,7 @@ def build_graph(nodes: list, navigable, model: SailingModel,
             pairs cuts the O(n^2) checks sharply, but a leg the boat could
             sail directly is then never offered — see PlannerConfig.
         min_leg_distance: Shortest leg to consider, in metres. 0 disables.
+        segment_cost: A fixed charge added to every edge; see `cost_pairs`.
 
     Returns:
         ``{node: {neighbour: cost}}`` with cost in time units.
@@ -481,71 +527,22 @@ def build_graph(nodes: list, navigable, model: SailingModel,
     return cost_pairs(nodes, pairs, model, segment_cost)
 
 
-def prune_topology(graph: dict, start: tuple, goal: tuple) -> dict:
-    """
-    Remove nodes based on graph topology:
-      1. Dead-end nodes (degree 1): only one edge total → always a detour
-      2. Self-cycle nodes: all edges to/from a single neighbor → A→B→A detour
-    
-    Iterate until no more nodes can be removed (some removals expose new dead ends).
-    Never remove start or goal.
-    """
-    nodes_removed = 0
-    changed = True
-    
-    while changed:
-        changed = False
-        to_remove = []
-        
-        for node, neighbors in graph.items():
-            if node in (start, goal):
-                continue
-            
-            # Count total degree (in + out)
-            out_degree = len(neighbors)
-            in_degree = sum(1 for n in graph if node in graph[n])
-            total_degree = out_degree + in_degree
-            
-            # Rule 1: Dead end (degree 1)
-            if total_degree == 1:
-                to_remove.append(node)
-                changed = True
-                continue
-            
-            # Rule 2: All edges to/from a single neighbor
-            # Collect all neighbors (both directions)
-            all_neighbors = set(neighbors.keys())
-            for n in graph:
-                if node in graph[n]:
-                    all_neighbors.add(n)
-            
-            if len(all_neighbors) == 1:
-                # Only connects to one other node → A↔B cycle, remove B
-                to_remove.append(node)
-                changed = True
-        
-        # Remove nodes and their edges
-        for node in to_remove:
-            nodes_removed += 1
-            # Remove outgoing edges
-            del graph[node]
-            # Remove incoming edges
-            for n in graph:
-                graph[n].pop(node, None)
-    
-    log.debug("topological pruning: removed %d dead-end/cycle nodes", nodes_removed)
-    return graph
+# ── 5. Search ──────────────────────────────────────────────────────────────────
 
+def prune_graph(graph: Graph, start: Position, goal: Position) -> Graph:
+    """Drop edges that are unlikely to be on the fastest path (`PlannerConfig.enable_pruning`).
 
-def prune_graph(graph: dict, start: tuple, goal: tuple) -> dict:
-    """
-    Prune edges that are unlikely to be on the optimal path:
-      1. Edges that move away from the goal (negative progress).
-      2. Edges from nodes that are farther from goal than start is.
-      3. Edges to nodes behind the start line (perpendicular to start→goal).
+    An edge u → v is kept if it brings the boat closer to the goal, or if it makes forward
+    progress along the start → goal line (a backtrack of up to 10 % of the distance is allowed)
+    without ending more than 15 % of the distance behind the start. Nodes more than 1.2 times as
+    far from the goal as the start lose all their edges.
 
-    This reduces graph size significantly for large search spaces while
-    preserving the optimal path (or a near-optimal one).
+    This is a heuristic, not an exact reduction: it shrinks large searches a lot and usually
+    keeps the fastest path, but a route that must first sail away from the goal (round a long
+    island, out of a bay) can lose it, giving a slower route or none.
+
+    Returns:
+        A new, pruned graph; `graph` is unchanged.
     """
     gx, gy = goal[0] - start[0], goal[1] - start[1]
     goal_dist = math.hypot(gx, gy)
@@ -598,14 +595,23 @@ def prune_graph(graph: dict, start: tuple, goal: tuple) -> dict:
     return pruned
 
 
-# ── Dijkstra ───────────────────────────────────────────────────────────────────
-
 def dijkstra(
-    graph: dict, start: tuple[float, float], goal: tuple[float, float]
-) -> tuple[list[tuple[float, float]] | None, float | None]:
+    graph: Graph, start: Position, goal: Position
+) -> tuple[list[Position] | None, float | None]:
+    """The cheapest path from start to goal (Dijkstra's algorithm, stopping at the goal).
+
+    Args:
+        graph: The costed graph; start and goal must be nodes of it.
+        start: Where the path starts.
+        goal: Where it ends.
+
+    Returns:
+        ``(path, cost)``: the nodes from start to goal and the sum of their edge costs, or
+        ``(None, None)`` if the goal cannot be reached.
+    """
     inf  = float("inf")
     dist = {n: inf for n in graph}
-    prev: dict[tuple[float, float], tuple[float, float] | None] = {n: None for n in graph}
+    prev: dict[Position, Position | None] = {n: None for n in graph}
     dist[start] = 0.0
     pq = [(0.0, start)]
 

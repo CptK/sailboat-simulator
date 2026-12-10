@@ -33,6 +33,8 @@ class TestMission(unittest.TestCase):
         # Location and environment for testing
         self.start_location = WayPoint(0.0, 0.0)
         self.current_location = WayPoint(0.8, 0.8)
+        # Out of reach of the first waypoint, so a step does not count it as reached
+        self.away_location = WayPoint(0.4, 0.4)
         self.wind_direction=0.0  # North
         self.wind_speed=5.0  # m/s
 
@@ -105,7 +107,7 @@ class TestMission(unittest.TestCase):
         self.mission.maneuver_action = mock_maneuver
 
         # Execute a step - should continue the maneuver
-        heading_change = self.mission.step(self.current_location, 30.0, self.wind_direction, self.wind_speed)
+        heading_change = self.mission.step(self.away_location, 30.0, self.wind_direction, self.wind_speed)
 
         # Should return the heading change from the maneuver
         self.assertEqual(heading_change, 10.0)
@@ -143,8 +145,9 @@ class TestMission(unittest.TestCase):
 
     def test_step_in_maneuver_not_stuck(self):
         """Test step execution when in a maneuver that is not stuck."""
-        # Create a mock maneuver
-        self.mission.plan(self.start_location, self.wind_direction)
+        # Plan a straight first leg, so the next waypoint is the hard one
+        with patch("route_planner.planner.is_sailable_direction", return_value=True):
+            self.mission.plan(self.start_location, self.wind_direction)
         mock_maneuver = Mock()
         mock_maneuver.complete = False
         mock_maneuver.is_stuck.return_value = False
@@ -154,7 +157,7 @@ class TestMission(unittest.TestCase):
         self.mission.maneuver_action = mock_maneuver
 
         # Execute a step - should return the heading change from the maneuver
-        new_heading = self.mission.step(self.current_location, 30.0, self.wind_direction, self.wind_speed)
+        new_heading = self.mission.step(self.away_location, 30.0, self.wind_direction, self.wind_speed)
 
         # Should return the heading change from the maneuver
         self.assertEqual(new_heading, 10.0)
@@ -164,7 +167,8 @@ class TestMission(unittest.TestCase):
 
     def test_step_in_maneuver_stuck(self):
         """Test step execution when in a maneuver that is stuck."""
-        self.mission.plan(self.start_location, self.wind_direction)
+        with patch("route_planner.planner.is_sailable_direction", return_value=True):
+            self.mission.plan(self.start_location, self.wind_direction)
 
         # Create a mock maneuver that is stuck
         mock_maneuver = Mock()
@@ -179,10 +183,10 @@ class TestMission(unittest.TestCase):
         self.mission.maneuver_action = mock_maneuver
 
         # Calculate expected target heading (bearing from current location to current waypoint)
-        expected_target_heading = bearing(self.current_location, self.mission.current_waypoint)
+        expected_target_heading = bearing(self.away_location, self.mission.current_waypoint)
 
         # Execute a step - should create new jibe maneuver
-        new_heading = self.mission.step(self.current_location, 30.0, wind_direction, wind_speed)
+        new_heading = self.mission.step(self.away_location, 30.0, wind_direction, wind_speed)
 
         # Should have switched to jibe maneuver
         self.assertIsInstance(self.mission.maneuver_action, JibeManeuver)

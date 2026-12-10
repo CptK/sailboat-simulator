@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sail the Unity game's boat live with the ROS stack: planner, route follower,
-# controller and sim_bridge_node as separate ROS processes beside the game, the
+# controller and protocol_bridge_node as separate ROS processes beside the game, the
 # simulator stepped at real speed (launch_graph.py sim:=unity).
 #
 #   scripts/unity_live.sh                         # scenarios/unity_sprint.yaml
@@ -71,7 +71,7 @@ exec docker run --rm --init --name "$NAME" \
     python3 -c 'import pydantic, websockets, yaml' 2>/dev/null ||
       { echo 'Error: $IMAGE predates the simulator protocol (no pydantic/websockets): docker pull $IMAGE' >&2; exit 1; }
     source /opt/ros/jazzy/setup.bash &&
-    colcon build --packages-select boat_msgs sail_maps graph_route_planner route_follower controller simulation sim_bridge > /tmp/build.txt 2>&1 || { cat /tmp/build.txt; exit 1; }
+    colcon build --packages-select boat_msgs sail_maps graph_route_planner route_follower controller simulation protocol_bridge > /tmp/build.txt 2>&1 || { cat /tmp/build.txt; exit 1; }
     source install/setup.bash &&
     echo 'ROS stack built; launching' &&
     exec ros2 launch launch/launch_graph.py sim:=unity scenario:=$IN_CONTAINER map:=$MAP \

@@ -13,7 +13,8 @@ route_planner_node:
     # The minimum angle between the boat's path and the wind direction that is considered sailable (in degrees)
     min_tack_angle: 50
 
-    # The maximum wind speed in which jibing is considered safe (in km/h)
+    # The maximum wind speed in which jibing is considered safe (in m/s); above it, a turn downwind
+    # is made as a tack
     safe_jibe_threshold: 15
 
     # The step size in degrees that the robot will use to adjust its heading during a maneuver.

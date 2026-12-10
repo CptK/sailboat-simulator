@@ -23,7 +23,7 @@ from graph_route_planner.plotting import (                 # noqa: E402
     plot_polar,
 )
 from graph_route_planner.sailing import SailingModel       # noqa: E402
-from graph_route_planner.scenario import synthetic         # noqa: E402
+from synthetic_basin import synthetic         # noqa: E402
 
 
 @pytest.fixture

@@ -1,0 +1,8 @@
+/* Docstring sections that list one item per line ("Subscribes to:",
+   "Publishes:", "Unit conventions:"): keep the docstring's line breaks
+   instead of running the lines into one paragraph. */
+.doc-contents details.subscribes-to > p,
+.doc-contents details.publishes > p,
+.doc-contents details.unit-conventions > p {
+  white-space: pre-line;
+}

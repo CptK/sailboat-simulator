@@ -13,7 +13,8 @@ route between the via points:
                             graph_route_planner plans the water between them
                             first — tacking upwind where a direct heading is
                             unsailable — then hands the expanded route to
-                            route_planner on /planning/target_route.
+                            route_follower on /planning/target_route, which
+                            steers along it (launch/launch_graph.py).
 
 With the wind from the north, the leg north up the east side is dead upwind, so
 that is where the two differ: the graph planner tacks it.
@@ -47,7 +48,7 @@ skips the rendering.
 
 With --sim unity the boat sails in a simulator behind the simulator protocol
 (docs/sim_protocol.md) instead of MuJoCo, usually the Unity game's headless
-server; sim_bridge_node takes the simulation node's place, loads the scenario
+server; protocol_bridge_node takes the simulation node's place, loads the scenario
 there and sends the mission (at the start gun, if the scenario has a course).
 No video is rendered for it; Unity draws the boat itself.
 
@@ -318,7 +319,7 @@ def main():
 
         if unity:
             # The bridge loaded the scenario and sends the wind and mission itself.
-            print("\n[2-4/5] sim_bridge_node loaded the scenario; it sends the mission "
+            print("\n[2-4/5] protocol_bridge_node loaded the scenario; it sends the mission "
                   "(at the start gun if there is a course).")
         else:
             send_scenario()

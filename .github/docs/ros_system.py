@@ -7,7 +7,7 @@ console script whose module defines a `Node` subclass becomes a page with
 - the module's and the node class's docstrings,
 - the topics it publishes and subscribes to (create_publisher /
   create_subscription calls, also through small wrappers such as
-  sim_bridge's `pub(...)`; ones made inside an `if` or loop are marked
+  protocol_bridge's `pub(...)`; ones made inside an `if` or loop are marked
   conditional),
 - its parameters: resource/parameters.yaml with the comment above each key,
   the declare_parameter calls with their comments, and the fields of a
@@ -19,7 +19,7 @@ page lists boat_msgs/msg/*.msg with their comments.
 Then the API reference: a page per module of every Python package in src/
 (`::: package.module`), which mkdocstrings renders with its classes,
 functions, signatures, docstrings and source, read with griffe (also without
-importing). Packages that are not ROS (NON_ROS) go under Reference instead. So a docstring, a topic or
+importing). Packages that are not ROS (NON_ROS) go under another section. So a docstring, a topic or
 a parameter comment changed in the code is on the site at the next build.
 """
 
@@ -38,9 +38,10 @@ SECTION = "ros"
 
 CREATE = {"create_publisher": "pub", "create_subscription": "sub"}
 
-#: Python packages in src/ that are not part of the ROS system: their API
-#: reference goes under Reference
-NON_ROS = {"sim_protocol"}
+#: Python packages in src/ that are not part of the ROS system: the nav section their API
+#: reference goes under instead, and its title there
+NON_ROS = {"sim_protocol": ("Reference", "sim_protocol API"),
+           "vision_pilot": ("Vision pilot", "API reference")}
 
 
 # ---------------------------------------------------------------- reading
@@ -184,7 +185,7 @@ def _topics(tree: ast.Module) -> list[Topic]:
                                     _is_conditional(call, parents), call.lineno))
         elif name in wrappers:
             direction, msg, topic_i = wrappers[name]
-            # a method's argument indices count self; a local helper (sim_bridge's pub) is
+            # a method's argument indices count self; a local helper (protocol_bridge's pub) is
             # conditional by nature, a method only where it is called conditionally
             is_method = name in methods
             shift = 1 if is_method else 0
@@ -246,12 +247,15 @@ def _declared_params(tree: ast.Module, source: str) -> list[Param]:
 
 
 def _config_fields(tree: ast.Module) -> dict[str, Param]:
-    """Fields of a pydantic model named Config: name -> default and description."""
+    """Fields of a pydantic model named Config: name -> default and description.
+
+    The description is the Field's description=, or else the docstring after the field.
+    """
     fields = {}
     for cls in tree.body:
         if not (isinstance(cls, ast.ClassDef) and cls.name == "Config"):
             continue
-        for stmt in cls.body:
+        for stmt, after in zip(cls.body, cls.body[1:] + [None]):
             if not (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)):
                 continue
             name, default, doc = stmt.target.id, "", ""
@@ -269,6 +273,9 @@ def _config_fields(tree: ast.Module) -> dict[str, Param]:
                         default = ast.unparse(kw.value)
             elif stmt.value is not None:
                 default = ast.unparse(stmt.value)
+            if (not doc and isinstance(after, ast.Expr) and isinstance(after.value, ast.Constant)
+                    and isinstance(after.value.value, str)):
+                doc = inspect.cleandoc(after.value.value)
             fields[name] = Param(name, default, doc)
     return fields
 
@@ -517,7 +524,7 @@ def overview_page(nodes: list[RosNode], msg_names: set[str]) -> str:
     md += ["```", ""]
     md += ["Each arrow is the topics one node publishes and the other subscribes to. "
            "Not all of them run together: "
-           "`simulation_node` (MuJoCo) and `sim_bridge_node` (a protocol simulator such as Unity) "
+           "`simulation_node` (MuJoCo) and `protocol_bridge_node` (a protocol simulator such as Unity) "
            "are alternatives, as are `route_planner_node` (plans and steers) and "
            "`graph_route_planner_node` with `route_follower_node`. Topics only one side of "
            "the stack touches are in the tables below.", ""]
@@ -582,26 +589,50 @@ def api_uri(package: str, module: str, rel: bool = False) -> str:
 
 
 def api_page(module: str, root: Path) -> str:
-    source = root / "src" / module.split(".")[0] / (module.replace(".", "/") + ".py")
-    tree = ast.parse(source.read_text())
-    has_doc = ast.get_docstring(tree) is not None
+    # The module docstring is the page's introduction; without one, the page
+    # starts with the members. (No show_docstring_description: false for that:
+    # options apply to the members too, and would hide every class's and
+    # function's description on the page.)
     return "\n".join([
         f"# `{module}`", "",
         f"::: {module}",
         "    options:",
         f"      show_root_heading: false",
         f"      show_root_toc_entry: false",
-        # the module docstring is the page's introduction; without one, start with the members
-        f"      show_docstring_description: {str(has_doc).lower()}",
         "",
     ])
 
 
+def package_page(package: str, modules: list[str], root: Path) -> str:
+    """A package's page: its __init__ docstring, then its modules with their one-line summaries.
+
+    It is the package's section index in the nav (theme feature navigation.indexes), so clicking
+    the package opens it.
+    """
+    md = [f"# `{package}`", "",
+          f"::: {package}",
+          "    options:",
+          "      show_root_heading: false",
+          "      show_root_toc_entry: false",
+          "      members: false",
+          "",
+          "## Modules", ""]
+    for m in modules:
+        source = root / "src" / package / (m.replace(".", "/") + ".py")
+        doc = ast.get_docstring(ast.parse(source.read_text())) or ""
+        summary = doc.strip().split("\n\n")[0].replace("\n", " ")
+        link = api_uri(package, m).removeprefix(f"{SECTION}/api/{package}/")
+        md.append(f"- [`{m}`]({link})" + (f": {summary}" if summary else ""))
+    return "\n".join(md) + "\n"
+
+
 def api_pages(root: Path) -> tuple[dict[str, str], dict[str, list]]:
-    """Module pages, and per package its nav entries."""
+    """Module pages and a page per package, and per package its nav entries (package page first)."""
     out, nav = {}, {}
     for pkg, modules in python_packages(root).items():
-        nav[pkg] = []
+        index = f"{SECTION}/api/{pkg}/index.md"
+        out[index] = package_page(pkg, modules, root)
+        nav[pkg] = [index]
         for m in modules:
             uri = api_uri(pkg, m)
             out[uri] = api_page(m, root)
@@ -609,9 +640,9 @@ def api_pages(root: Path) -> tuple[dict[str, str], dict[str, list]]:
     return out, nav
 
 
-def pages(root: Path, repo_url: str) -> tuple[dict[str, str], list, list]:
-    """The generated pages (site path -> Markdown), the ROS system nav, and the nav
-    of the API reference of the packages that are not ROS (NON_ROS)."""
+def pages(root: Path, repo_url: str) -> tuple[dict[str, str], list, dict[str, list]]:
+    """The generated pages (site path -> Markdown), the ROS system nav, and the nav entries of
+    the API reference of the packages that are not ROS (NON_ROS), per nav section."""
     blob = repo_url.rstrip("/") + "/blob/main/"
     nodes = discover(root)
     msgs = messages(root)
@@ -626,7 +657,11 @@ def pages(root: Path, repo_url: str) -> tuple[dict[str, str], list, list]:
            {"Nodes": [{n.executable: f"{SECTION}/{n.slug}.md"} for n in nodes]},
            {"Messages": f"{SECTION}/messages.md"},
            {"API reference": [{pkg: entries} for pkg, entries in api_nav.items() if pkg not in NON_ROS]}]
-    other = [{f"{pkg} API": entries} for pkg, entries in api_nav.items() if pkg in NON_ROS]
+    other: dict[str, list] = {}
+    for pkg, entries in api_nav.items():
+        if pkg in NON_ROS:
+            section, title = NON_ROS[pkg]
+            other.setdefault(section, []).append({title: entries})
     return out, nav, other
 
 

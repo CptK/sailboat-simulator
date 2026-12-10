@@ -1,10 +1,14 @@
-"""Compositing helpers for recorded simulation videos."""
+"""Compositing helpers for simulation videos: insets in a bottom corner, a label at the top.
+
+The simulation node and render_video put the onboard camera bottom right and the minimap bottom
+left, and the collision label top right. Images are RGB uint8 arrays of shape (height, width, 3).
+"""
 
 import numpy as np
 
 
-#: Shown in the top-right corner of the video and viewer while the boat touches land.
 COLLISION_TEXT = "Collision detected"
+"""Shown in the top-right corner of the video and viewer while the boat touches land."""
 
 
 def inset_size(frame_width: int, scale: float, aspect: float = 4 / 3) -> tuple[int, int]:
@@ -14,6 +18,9 @@ def inset_size(frame_width: int, scale: float, aspect: float = 4 / 3) -> tuple[i
         frame_width: Width of the main video frame in pixels.
         scale: Inset width as a fraction of the frame width.
         aspect: Inset width / height. 4:3 matches the onboard camera's default.
+
+    Returns:
+        Pixels, each at least 2.
     """
     width = max(2, int(round(frame_width * scale)))
     height = max(2, int(round(width / aspect)))

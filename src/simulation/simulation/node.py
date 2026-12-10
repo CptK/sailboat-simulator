@@ -1,143 +1,225 @@
-import signal
+"""The ROS node that runs the MuJoCo simulation: it applies the commands and reports the boat.
 
+This is the bottom of the stack, the stand-in for a real boat. It takes the controller's rudder
+and sail commands, moves the simulated boat (simulation.sailboat_simulation), and publishes
+what sensors would report: position, velocity, heading, the wind and whether the boat touches
+land. It also draws the course, live in a window or into a video.
+
+    /control/rudder           ─┐                     ┌─> /sense/boat_info, /sense/heading
+    /control/sail             ─┤                     ├─> /sense/wind
+    /env/create, /env/wind    ─┼─> simulation_node ──┼─> /sense/collision
+    /planning/current_route   ─┤                     └─> /clock (with publish_clock)
+    /planning/desired_heading ─┘
+
+The same topics are served by protocol_bridge_node for a simulator outside ROS (such as Unity); a
+stack runs with one of the two.
+
+## Running it
+
+scripts/run_simulation.py and scripts/run_simulation_graph.py start it with the rest of the
+stack (launch/launch.py, launch/launch_graph.py) and publish the scenario on /env/create; the
+graph one also keeps each run's recording and video in runs/. On its own:
+
+    ros2 launch simulation simulation.launch.py render_mode:=viewer
+    ros2 launch simulation simulation.launch.py map_path:=landgraben render_mode:=none
+
+Until the first /env/create the boat is at the origin of open water, with the wind at 6 m/s
+from 45°. The map's land, buoys, the boat's start and the wind arrive with /env/create, which
+builds a new simulation each time. /env/reset_simulation puts the boat back at that start.
+
+## Each tick
+
+A 60 Hz timer:
+
+1. advances the physics by the wall-clock time since the last tick, times realtime_factor (or by
+   one video frame; see Simulated time below), in steps of 5 ms;
+2. publishes /clock, the boat's state, the wind and the collision state;
+3. renders, as render_mode says.
+
+Commands are applied as they arrive, from the next physics step on. The rudder and the sheet move
+towards them at a limited rate (30°/s and 9°/s).
+
+## Rendering
+
+render_mode chooses what is drawn:
+
+- `"video"` (the default): a chase camera, with the onboard camera and a minimap as insets, is
+  rendered into video_output while the boat sails. Slow without a GPU (about 80 ms a frame).
+- `"record"`: nothing is drawn while sailing. Every 1/record_rate simulated seconds the node
+  records what a frame would show (simulation.recording) and saves it to recording_output on
+  shutdown; render_video renders the video afterwards, in parallel and at any speedup.
+  scripts/run_simulation_graph.py uses this.
+- `"viewer"`: MuJoCo's interactive window, following the boat.
+- `"none"`: nothing; the fastest.
+
+The route (/planning/current_route) and the desired heading are drawn on the water, and
+"Collision detected" while the boat touches land.
+
+## Simulated time
+
+With publish_clock false, physics follows the wall clock (real time,
+or realtime_factor times it).
+
+With publish_clock true, this node is the ROS clock: it publishes the
+simulated time on /clock, and the other nodes are expected to run with
+use_sim_time. While recording video it then steps physics in lockstep
+with the frames: every frame advances video_speedup / video_fps
+seconds of simulated time, however long that frame takes to render.
+The video therefore plays at a constant speed (real speed at
+video_speedup 1), and the run simply takes as long as rendering needs.
+Without video it follows the wall clock, as with publish_clock false.
+
+## Shutting down
+
+On Ctrl+C the node finishes the video file or saves the recording. Further interrupts are
+ignored meanwhile, so a second Ctrl+C does not leave a broken file.
+
+Messages carry compass degrees, metres and m/s (see the Conventions page).
+"""
+
+import signal
+import time
+from dataclasses import replace
+
+import mujoco
+import mujoco.viewer
+import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-import mujoco
-import mujoco.viewer
-import time
-import numpy as np
+from rclpy.publisher import Publisher
+from rclpy.timer import Timer
+from shapely.geometry import Polygon
+from shapely.geometry.base import BaseGeometry
 
-from simulation.sailboat_simulation import SailboatSimulation
-from simulation.minimap import Minimap
-from simulation.recording import Recording, Scene
-from simulation.video_overlay import COLLISION_TEXT, draw_label, inset_size, picture_in_picture
-from boat_msgs.msg import Wind, RudderAngle, SailAngle, Heading, BoatInfo, EnvironmentCreation, Route
+from boat_msgs.msg import (
+    BoatInfo, EnvironmentCreation, Heading, Route, RudderAngle, SailAngle, Wind,
+)
 from builtin_interfaces.msg import Time
 from rosgraph_msgs.msg import Clock
 from std_msgs.msg import Bool
 
-class SimulationNode(Node):
-    """
-    ROS2 node that runs the MuJoCo sailboat simulation.
+from simulation.minimap import Minimap
+from simulation.recording import Recording, Scene
+from simulation.sailboat_simulation import SailboatSimulation
+from simulation.video_overlay import COLLISION_TEXT, draw_label, inset_size, picture_in_picture
 
-    All published values use DEGREES for angles (converted from internal radians).
-    All subscribed commands expect DEGREES.
+
+class SimulationNode(Node):
+    """Runs the simulation, publishes the boat's state and draws the course.
+
+    Parameters are set at launch (simulation.launch.py passes the ones it declares as arguments);
+    the node has no parameters file. A video_speedup, realtime_factor or record_rate of 0 or less
+    is refused at startup.
 
     Subscribes to:
-        /control/rudder (RudderAngle): Rudder command in degrees [-45, 45]
-        /control/sail (SailAngle): Sail angle command in degrees [0, 90]
-        /env/wind (Wind): External wind override in degrees [0, 360)
-        /control/reset_simulation (Bool): Reset simulation to initial state
+        **/control/rudder** (RudderAngle): Rudder command, degrees [-45, 45]; + turns to starboard
+        **/control/sail** (SailAngle): How far the boom may swing out, degrees [0, 90]
+        **/env/wind** (Wind): Changes the wind: compass degrees it blows from, m/s
+        **/env/reset_simulation** (Bool): True puts the boat back at its start, at rest
+        **/env/create** (EnvironmentCreation): A new environment: buoys, boat start, wind
+        **/planning/desired_heading** (Heading): Drawn as a green line from the boat
+        **/planning/current_route** (Route): Drawn on the water and in the minimap
+        **/planning/route_completed** (Bool): True clears the route drawn
 
     Publishes:
-        /sense/boat_info (BoatInfo): Full boat state (degrees, m, m/s)
-        /sense/wind (Wind): Current wind conditions in degrees [0, 360)
-        /sense/heading (Heading): Current heading in degrees [0, 360)
-        /sense/collision (Bool): True while the boat is touching land
-        /clock (Clock): Simulated time, only when publish_clock is true
-
-    Time:
-        With publish_clock false, physics follows the wall clock (real time,
-        or realtime_factor times it).
-
-        With publish_clock true, this node is the ROS clock: it publishes the
-        simulated time on /clock, and the other nodes are expected to run with
-        use_sim_time. While recording video it then steps physics in lockstep
-        with the frames: every frame advances video_speedup / video_fps
-        seconds of simulated time, however long that frame takes to render.
-        The video therefore plays at a constant speed (real speed at
-        video_speedup 1), and the run simply takes as long as rendering needs.
-        Without video it follows the wall clock, as with publish_clock false.
-
-    Recording (render_mode "record"):
-        Nothing is rendered live. Every 1/record_rate simulated seconds the
-        node records what a frame would show (see simulation.recording), and
-        saves it to recording_output on shutdown. render_video then renders
-        the video from it, in parallel and at any speedup. Physics follows the
-        wall clock, so the control loop runs at its full rate.
-
-    Parameters:
-        render_mode (str): "none", "viewer" (live window), "video" (render to a
-            file while running) or "record" (record, render afterwards)
-        recording_output (str): Where render_mode "record" saves the recording
-            (default: simulation_recording.npz)
-        record_rate (float): Frames recorded per simulated second (default: 30)
-        realtime_factor (float): Simulated seconds per wall-clock second when
-            physics follows the wall clock (default: 1.0)
-        video_output (str): Output path for video recording (only used when render_mode="video")
-        video_fps (int): Frames per second for video recording (default: 30)
-        video_width (int): Video width in pixels (default: 1280)
-        video_height (int): Video height in pixels (default: 720)
-        onboard_inset_scale (float): Width of the onboard-camera inset in the
-            bottom-right corner of the video, as a fraction of the video width
-            (default: 0.22). 0 disables the inset.
-        minimap_inset_scale (float): Width of the top-down minimap inset in the
-            bottom-left corner of the video, as a fraction of the video width
-            (default: 0.22). 0 disables it.
-        minimap_view_size (float): Width in metres of the area the minimap
-            shows around the boat, which it follows (default: 300). A map no
-            wider than this is shown whole. 0 always shows the whole map.
-        publish_clock (bool): Publish simulated time on /clock and, while
-            recording, step physics frame by frame (default: false). See Time.
-        video_speedup (float): Simulated seconds per second of video when
-            publish_clock is true (default: 1.0, real speed). 2.0 makes a
-            constant 2x timelapse that also renders half as many frames.
+        **/sense/boat_info** (BoatInfo): Position, velocity, heading, yaw rate, rudder and sail
+        **/sense/heading** (Heading): The boat's compass heading, degrees [0, 360)
+        **/sense/wind** (Wind): The true wind: compass degrees it blows from, m/s
+        **/sense/collision** (Bool): True while the boat touches land
+        **/clock** (Clock): Simulated time, only with publish_clock
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__('simulation_node')
 
-        # Declare parameters for rendering
-        self.declare_parameter('render_mode', 'video')  # "none", "viewer", "video" or "record"
+        # "video" (render while sailing), "record" (render afterwards with render_video),
+        # "viewer" (MuJoCo's window) or "none"
+        self.declare_parameter('render_mode', 'video')
+        # Where render_mode "record" saves the recording on shutdown
         self.declare_parameter('recording_output', 'simulation_recording.npz')
+        # Frames recorded per simulated second, with render_mode "record"
         self.declare_parameter('record_rate', 30.0)
+        # Simulated seconds per wall-clock second, while physics follows the wall clock
         self.declare_parameter('realtime_factor', 1.0)
+        # Where render_mode "video" writes the video
         self.declare_parameter('video_output', 'simulation.mp4')
+        # Video frames per second (also the default for rendering a recording)
         self.declare_parameter('video_fps', 30)
+        # Video width in pixels
         self.declare_parameter('video_width', 1280)
+        # Video height in pixels
         self.declare_parameter('video_height', 720)
-        # Picture-in-picture of the boat's own camera, like a video call self-view
+        # Width of the onboard camera's inset (bottom right), a fraction of the video's; 0 hides it
         self.declare_parameter('onboard_inset_scale', 0.22)
-        # Top-down minimap of the course (map, route, buoys, track, boat)
+        # Width of the minimap inset (bottom left) as a fraction of the video's; 0 hides it
         self.declare_parameter('minimap_inset_scale', 0.22)
+        # Metres the minimap shows around the boat, following it; a map no wider is shown whole,
+        # and 0 always shows the whole map
         self.declare_parameter('minimap_view_size', 300.0)
         # Map whose land is drawn on the water and collided with: a name from
         # maps/catalog.yaml, a KML file in maps/, or a path. Empty means open
-        # water, which is what launch.py wants — only the graph planner has a map.
+        # water, which is what launch.py wants; only the graph planner has a map.
         self.declare_parameter('map_path', '')
-        # Own the ROS clock and record frame by frame (see the class docstring)
+        # Publish simulated time on /clock and, with render_mode "video", step physics one frame at
+        # a time (see Simulated time in the module docstring)
         self.declare_parameter('publish_clock', False)
+        # Simulated seconds per second of video with publish_clock: 2.0 is a 2x timelapse that
+        # also renders half as many frames
         self.declare_parameter('video_speedup', 1.0)
 
-        self.render_mode = self.get_parameter('render_mode').value
-        self.video_output = self.get_parameter('video_output').value
-        self.video_fps = self.get_parameter('video_fps').value
-        self.video_width = self.get_parameter('video_width').value
-        self.video_height = self.get_parameter('video_height').value
-        self.onboard_inset_scale = float(self.get_parameter('onboard_inset_scale').value)
-        self.minimap_inset_scale = float(self.get_parameter('minimap_inset_scale').value)
-        self.minimap_view_size = float(self.get_parameter('minimap_view_size').value)
-        self.map_water = None
-        self.minimap = None
-        self.map_path = self.get_parameter('map_path').value
-        self.publish_clock = bool(self.get_parameter('publish_clock').value)
-        self.video_speedup = float(self.get_parameter('video_speedup').value)
+        self.render_mode: str = self.get_parameter('render_mode').value
+        """The render_mode parameter."""
+        self.video_output: str = self.get_parameter('video_output').value
+        """The video_output parameter."""
+        self.video_fps: int = self.get_parameter('video_fps').value
+        """The video_fps parameter."""
+        self.video_width: int = self.get_parameter('video_width').value
+        """The video_width parameter."""
+        self.video_height: int = self.get_parameter('video_height').value
+        """The video_height parameter."""
+        self.onboard_inset_scale: float = float(self.get_parameter('onboard_inset_scale').value)
+        """The onboard_inset_scale parameter."""
+        self.minimap_inset_scale: float = float(self.get_parameter('minimap_inset_scale').value)
+        """The minimap_inset_scale parameter."""
+        self.minimap_view_size: float = float(self.get_parameter('minimap_view_size').value)
+        """The minimap_view_size parameter."""
+        self.map_water: BaseGeometry | None = None
+        """The map's navigable water, for the minimap; None for open water."""
+        self.minimap: Minimap | None = None
+        """The minimap, with render_mode "video" and a minimap inset, from the first /env/create."""
+        self.map_path: str = self.get_parameter('map_path').value
+        """The map_path parameter."""
+        self.publish_clock: bool = bool(self.get_parameter('publish_clock').value)
+        """The publish_clock parameter."""
+        self.video_speedup: float = float(self.get_parameter('video_speedup').value)
+        """The video_speedup parameter."""
         if self.video_speedup <= 0:
             raise ValueError(f'video_speedup must be positive, got {self.video_speedup}')
-        self.realtime_factor = float(self.get_parameter('realtime_factor').value)
+        self.realtime_factor: float = float(self.get_parameter('realtime_factor').value)
+        """The realtime_factor parameter."""
         if self.realtime_factor <= 0:
             raise ValueError(f'realtime_factor must be positive, got {self.realtime_factor}')
-        self.recording_output = self.get_parameter('recording_output').value
-        self.record_rate = float(self.get_parameter('record_rate').value)
+        self.recording_output: str = self.get_parameter('recording_output').value
+        """The recording_output parameter."""
+        self.record_rate: float = float(self.get_parameter('record_rate').value)
+        """The record_rate parameter."""
         if self.record_rate <= 0:
             raise ValueError(f'record_rate must be positive, got {self.record_rate}')
-        self.obstacles = self._load_obstacles()
+        self.obstacles: list[Polygon] = self._load_obstacles()
+        """The map's land, built into every new environment; empty for open water."""
 
-        self.sim = SailboatSimulation(wind_speed=6.0)
+        self.sim: SailboatSimulation = SailboatSimulation(wind_speed=6.0)
+        """The simulation; replaced by a new one on every /env/create."""
+        self.scene: Scene = Scene(buoys=[], boat_east=0.0, boat_north=0.0,
+                                  wind_direction=45.0, wind_speed=6.0)
+        """The last /env/create (open water at the origin before the first): where
+        /env/reset_simulation puts the boat back."""
+        self.environment_created: bool = False
+        """Whether an /env/create has arrived."""
 
-        # Initialize video writer
         self.video_writer = None
+        """The imageio writer of render_mode "video"; None if there is none or it failed."""
 
         # Subscribe to control topics with only one buffered message
         self.create_subscription(RudderAngle, '/control/rudder', self._on_rudder_control, 1)
@@ -150,32 +232,43 @@ class SimulationNode(Node):
         self.create_subscription(Bool, '/planning/route_completed', self._on_route_completed, 1)
 
         # Publish boat information
-        self.heading_publisher = self.create_publisher(Heading, '/sense/heading', 1)
-        self.wind_publisher = self.create_publisher(Wind, '/sense/wind', 1)
-        self.boat_info_publisher = self.create_publisher(BoatInfo, '/sense/boat_info', 1)
-        # True while the boat is touching land (it cannot sail through it)
-        self.collision_publisher = self.create_publisher(Bool, '/sense/collision', 1)
-        self.was_colliding = False
+        self.heading_publisher: Publisher = self.create_publisher(Heading, '/sense/heading', 1)
+        """Publishes the boat's compass heading."""
+        self.wind_publisher: Publisher = self.create_publisher(Wind, '/sense/wind', 1)
+        """Publishes the true wind."""
+        self.boat_info_publisher: Publisher = self.create_publisher(
+            BoatInfo, '/sense/boat_info', 1)
+        """Publishes the boat's state."""
+        self.collision_publisher: Publisher = self.create_publisher(Bool, '/sense/collision', 1)
+        """Publishes True while the boat is touching land (it cannot sail through it)."""
+        self.was_colliding: bool = False
+        """The collision state of the last tick, to log only changes."""
 
         # Track time for physics stepping. The wall clock is read with
         # time.monotonic(), not this node's ROS clock: with publish_clock this
         # node *is* the ROS clock, and must not wait on itself.
-        self.last_wall_time = time.monotonic()
-        self.physics_dt = self.sim.model.opt.timestep
-        # Time owed to physics that is less than one timestep, carried over to
-        # the next tick so that no simulated time is lost to rounding.
-        self.pending_time = 0.0
-        # Simulated time since start, published on /clock. Kept here rather
-        # than read from the MuJoCo model, which is rebuilt (and its time
-        # reset to 0) by /env/create; the ROS clock must never run backwards.
-        self.sim_time = 0.0
-        self.clock_publisher = (self.create_publisher(Clock, '/clock', 10)
-                                if self.publish_clock else None)
+        self.last_wall_time: float = time.monotonic()
+        """time.monotonic() at the last tick."""
+        self.physics_dt: float = self.sim.model.opt.timestep
+        """The physics timestep in seconds (5 ms)."""
+        self.pending_time: float = 0.0
+        """Time owed to physics that is less than one timestep, carried over to the next tick so
+        that no simulated time is lost to rounding."""
+        self.sim_time: float = 0.0
+        """Simulated seconds since start, published on /clock.
+
+        Kept here rather than read from the MuJoCo model, which is rebuilt (and its time reset to
+        0) by /env/create; the ROS clock must never run backwards.
+        """
+        self.clock_publisher: Publisher | None = (
+            self.create_publisher(Clock, '/clock', 10) if self.publish_clock else None)
+        """Publishes sim_time on /clock; None without publish_clock."""
         self._publish_clock()
 
-        # Recording (render_mode "record"): segments start with /env/create
-        self.recording = None
-        self.next_record_time = 0.0
+        self.recording: Recording | None = None
+        """What render_mode "record" records; segments start with /env/create. None otherwise."""
+        self.next_record_time: float = 0.0
+        """The simulated time at which the next frame is recorded."""
         if self.render_mode == 'record':
             self.recording = Recording(
                 map_path=self.map_path,
@@ -197,10 +290,10 @@ class SimulationNode(Node):
         # Rendering state
         self._init_rendering()
 
-        # Timer at 60 Hz (suitable for rendering later)
-        self.timer = self.create_timer(1.0 / 60.0, self.timer_callback)
+        self.timer: Timer = self.create_timer(1.0 / 60.0, self.timer_callback)
+        """Runs a tick at 60 Hz: physics, publishing, rendering."""
 
-    def _load_obstacles(self) -> list:
+    def _load_obstacles(self) -> list[Polygon]:
         """Land polygons from the configured map, for drawing on the water.
 
         Loads the map exactly as the graph planner does (by catalog name, file
@@ -238,8 +331,11 @@ class SimulationNode(Node):
         )
         return land
 
-    def _init_rendering(self, clear_frames: bool = True):
-        """Initialize rendering based on render_mode parameter.
+    def _init_rendering(self, clear_frames: bool = True) -> None:
+        """Set up rendering for the current simulation, as render_mode says.
+
+        Called at startup and for every new environment, whose model needs a new viewer or
+        renderer.
 
         Args:
             clear_frames: If True, closes existing video writer. Set to False when
@@ -248,17 +344,22 @@ class SimulationNode(Node):
         # Close existing viewer if any
         if hasattr(self, 'viewer') and self.viewer is not None:
             self.viewer.close()
-        self.viewer = None
-        self.renderer = None
-        self.camera = None
+        self.viewer: mujoco.viewer.Handle | None = None
+        """MuJoCo's window, with render_mode "viewer"."""
+        self.renderer: mujoco.Renderer | None = None
+        """Renders the chase camera, with render_mode "video"."""
+        self.camera: int | None = None
+        """The chase camera's id, with render_mode "video"."""
 
         # Close video writer if clearing frames
         if clear_frames and hasattr(self, 'video_writer') and self.video_writer is not None:
             self.video_writer.close()
             self.video_writer = None
 
-        self.last_render_time = None
-        self.render_interval = 1.0 / self.video_fps if self.video_fps > 0 else 0.033
+        self.last_render_time: float | None = None
+        """time.monotonic() of the last video frame, to keep to video_fps on the wall clock."""
+        self.render_interval: float = 1.0 / self.video_fps if self.video_fps > 0 else 0.033
+        """Wall-clock seconds between video frames."""
 
         if self.render_mode == 'viewer':
             self.get_logger().info('Initializing MuJoCo viewer (live rendering)')
@@ -273,7 +374,8 @@ class SimulationNode(Node):
 
         elif self.render_mode == 'video':
             self.get_logger().info(
-                f'Initializing video recording: {self.video_width}x{self.video_height} @ {self.video_fps}fps'
+                f'Initializing video recording: '
+                f'{self.video_width}x{self.video_height} @ {self.video_fps}fps'
             )
             self.renderer = mujoco.Renderer(
                 self.sim.model,
@@ -281,7 +383,8 @@ class SimulationNode(Node):
                 height=self.video_height
             )
             # Use the chase_cam attached to the boat (follows automatically)
-            self.camera = mujoco.mj_name2id(self.sim.model, mujoco.mjtObj.mjOBJ_CAMERA, "chase_cam")
+            self.camera = mujoco.mj_name2id(
+                self.sim.model, mujoco.mjtObj.mjOBJ_CAMERA, "chase_cam")
 
             # Initialize video writer for streaming to disk
             if not hasattr(self, 'video_writer') or self.video_writer is None:
@@ -303,8 +406,8 @@ class SimulationNode(Node):
                     self.get_logger().error(f'Failed to initialize video writer: {e}')
                     self.video_writer = None
 
-    def _render(self):
-        """Render a frame based on current render_mode."""
+    def _render(self) -> None:
+        """Draw the current state, as render_mode says (nothing for "record" and "none")."""
         if self.render_mode == 'none':
             return
 
@@ -358,7 +461,7 @@ class SimulationNode(Node):
             except Exception as e:
                 self.get_logger().error(f'Failed to write video frame: {e}')
 
-    def _close_video(self):
+    def _close_video(self) -> None:
         """Close video writer and finalize video file."""
         if hasattr(self, 'video_writer') and self.video_writer is not None:
             try:
@@ -370,11 +473,11 @@ class SimulationNode(Node):
                 self.get_logger().error(f'Failed to close video writer: {e}')
 
     def _lockstep(self) -> bool:
-        """True when physics advances one video frame per tick (see Time)."""
+        """True when physics advances one video frame per tick (see Simulated time)."""
         return (self.publish_clock and self.render_mode == 'video'
                 and self.video_writer is not None)
 
-    def _advance(self, duration: float):
+    def _advance(self, duration: float) -> None:
         """Step physics by ``duration`` seconds, carrying any remainder over."""
         self.pending_time += duration
         steps = int(self.pending_time / self.physics_dt)
@@ -384,7 +487,7 @@ class SimulationNode(Node):
             self.sim_time += self.physics_dt
             self._record_frame_if_due()
 
-    def _record_frame_if_due(self):
+    def _record_frame_if_due(self) -> None:
         """Record a frame each time simulated time passes 1/record_rate."""
         if self.recording is None or self.sim_time < self.next_record_time:
             return
@@ -394,7 +497,8 @@ class SimulationNode(Node):
         while self.next_record_time <= self.sim_time:
             self.next_record_time += interval
 
-    def _publish_clock(self):
+    def _publish_clock(self) -> None:
+        """Publish sim_time on /clock, with publish_clock."""
         if self.clock_publisher is None:
             return
         seconds = int(self.sim_time)
@@ -403,7 +507,8 @@ class SimulationNode(Node):
             seconds, nanoseconds = seconds + 1, nanoseconds - 1_000_000_000
         self.clock_publisher.publish(Clock(clock=Time(sec=seconds, nanosec=nanoseconds)))
 
-    def timer_callback(self):
+    def timer_callback(self) -> None:
+        """One tick: advance the physics, publish, render (see Each tick)."""
         now = time.monotonic()
         elapsed = now - self.last_wall_time
         self.last_wall_time = now
@@ -422,9 +527,11 @@ class SimulationNode(Node):
         self._publish_state()
         self._render()
 
-    def _publish_state(self):
-        """Publish wind, boat state and collision for the current physics state."""
+    def _publish_state(self) -> None:
+        """Publish wind, boat state, heading and collision for the current physics state."""
         status = self.sim.get_status()
+
+        self.heading_publisher.publish(Heading(heading=float(status['heading'])))
 
         # Publish current wind information (degrees from get_status())
         self.wind_publisher.publish(Wind(angle=status['wind_dir'], speed=status['wind_speed']))
@@ -443,7 +550,7 @@ class SimulationNode(Node):
         ))
         self._report_collision(status)
 
-    def _report_collision(self, status: dict):
+    def _report_collision(self, status: dict) -> None:
         """Publish the collision state, and log when the boat runs aground or frees itself."""
         colliding = bool(status['collision'])
         self.collision_publisher.publish(Bool(data=colliding))
@@ -455,25 +562,26 @@ class SimulationNode(Node):
                 self.get_logger().info(f"Boat is clear of land again at {where}")
         self.was_colliding = colliding
 
-    def _on_rudder_control(self, msg: RudderAngle):
-        # msg.angle in degrees [-45, 45]
+    def _on_rudder_control(self, msg: RudderAngle) -> None:
+        """Command the rudder (degrees, [-45, 45])."""
         self.sim.set_rudder(msg.angle)
 
-    def _on_sail_control(self, msg: SailAngle):
-        # msg.sail_angle in degrees [0, 90]
+    def _on_sail_control(self, msg: SailAngle) -> None:
+        """Command the sheet (degrees, [0, 90])."""
         self.sim.set_sail_angle(msg.sail_angle)
 
-    def _on_wind_update(self, msg: Wind):
-        # msg.angle in degrees [0, 360), msg.speed in m/s
+    def _on_wind_update(self, msg: Wind) -> None:
+        """Change the wind (compass degrees it blows from, m/s); it lasts until the next one."""
         self.sim.set_wind(direction_deg=msg.angle, speed=msg.speed)
 
-    def _on_desired_heading(self, msg: Heading):
-        # msg.heading in degrees [0, 360) using nautical convention (0=North, 90=East)
+    def _on_desired_heading(self, msg: Heading) -> None:
+        """Point the course line along the desired heading (compass degrees)."""
         # Convert to mathematical convention (0=East, 90=North) for visualization
         math_heading_deg = 90 - msg.heading
         self.sim.update_course_line(np.deg2rad(math_heading_deg))
 
-    def _on_current_route(self, msg: Route):
+    def _on_current_route(self, msg: Route) -> None:
+        """Draw the route, from the boat's position through every waypoint, and log changes."""
         # Convert waypoints to list of (east, north) tuples
         waypoints = [(wp.east, wp.north) for wp in msg.waypoints]
 
@@ -498,9 +606,11 @@ class SimulationNode(Node):
             for wp in waypoints:
                 self.get_logger().info(f'  Waypoint: east={wp[0]}, north={wp[1]}')
 
-        self.current_route = waypoints
+        self.current_route: list[tuple[float, float]] = waypoints
+        """The last route received, without the boat's position; only for logging changes."""
 
-    def _on_route_completed(self, msg: Bool):
+    def _on_route_completed(self, msg: Bool) -> None:
+        """Clear the route drawn, on True."""
         if msg.data:
             self.get_logger().info('Route completed, clearing route visualization')
             self.sim.update_route([])
@@ -509,11 +619,34 @@ class SimulationNode(Node):
             if self.recording is not None:
                 self.recording.set_route([])
 
-    def _on_reset_simulation(self, msg: Bool):
-        if msg.data:
-            self.sim.reset()
+    def _on_reset_simulation(self, msg: Bool) -> None:
+        """On True, put the boat back at its start, at rest, heading east.
 
-    def _on_create_environment(self, msg: EnvironmentCreation):
+        The start is the one the last /env/create set (the origin before the first). Wind,
+        buoys, land and the route drawn stay. The minimap's track starts again, and with
+        render_mode "record" so does a new segment, so the video does not draw the jump.
+        """
+        if not msg.data:
+            return
+        self.sim.reset()
+        east, north = self.scene.boat_east, self.scene.boat_north
+        self.sim.set_boat_position(east, north)
+        if self.minimap is not None:
+            self.minimap.track = [(east, north)]
+        if self.recording is not None and self.recording.segments:
+            status = self.sim.get_status()
+            self.scene.wind_direction = float(status['wind_dir'])
+            self.scene.wind_speed = float(status['wind_speed'])
+            self.recording.start_segment(replace(self.scene))
+        self.get_logger().info(f'Simulation reset: boat back at ({east}, {north})')
+
+    def _on_create_environment(self, msg: EnvironmentCreation) -> None:
+        """Build a new simulation: the message's buoys, boat start and wind, and the map's land.
+
+        The boat starts at rest, heading east. Rendering is set up again for the new model; with
+        render_mode "record" a new segment starts. The video continues in the same file, except
+        at the first /env/create, which starts it again: the frames before it show no scenario.
+        """
         # Convert buoys to tuples with optional color (east, north, r, g, b)
         buoys = [
             (buoy.east, buoy.north, buoy.color.r, buoy.color.g, buoy.color.b)
@@ -535,19 +668,24 @@ class SimulationNode(Node):
             self.minimap = Minimap(width, height, water=self.map_water,
                                    boat=(msg.boat_east, msg.boat_north), buoys=buoys,
                                    view_size=self.minimap_view_size)
+        first = not self.environment_created
+        self.environment_created = True
+        self.scene = Scene(
+            buoys=[tuple(float(v) for v in b) for b in buoys],
+            boat_east=float(msg.boat_east),
+            boat_north=float(msg.boat_north),
+            wind_direction=float(msg.wind_direction),
+            wind_speed=float(msg.wind_speed),
+        )
         if self.recording is not None:
-            self.recording.start_segment(Scene(
-                buoys=[tuple(float(v) for v in b) for b in buoys],
-                boat_east=float(msg.boat_east),
-                boat_north=float(msg.boat_north),
-                wind_direction=float(msg.wind_direction),
-                wind_speed=float(msg.wind_speed),
-            ))
-        # Reinitialize rendering with the new model, but keep recording
-        self._init_rendering(clear_frames=True)
-        self.get_logger().info(f'Environment created with {len(buoys)} buoys at boat position ({msg.boat_east}, {msg.boat_north})')
+            self.recording.start_segment(replace(self.scene))
+        # Set up rendering for the new model; only the first environment restarts the video
+        self._init_rendering(clear_frames=first)
+        self.get_logger().info(
+            f'Environment created with {len(buoys)} buoys '
+            f'at boat position ({msg.boat_east}, {msg.boat_north})')
 
-    def _save_recording(self):
+    def _save_recording(self) -> None:
         """Write the recording (render_mode "record") to recording_output."""
         if self.recording is None:
             return
@@ -563,8 +701,8 @@ class SimulationNode(Node):
         except Exception as e:
             self.get_logger().error(f'Failed to save recording: {e}')
 
-    def destroy_node(self):
-        """Clean up resources before shutting down."""
+    def destroy_node(self) -> None:
+        """Destroy the node, then finish the video, save the recording and close the viewer."""
         # Tear down the ROS side first. On Ctrl+C the context is usually
         # already shut down, and while the node exists its logger still tries
         # to publish to /rosout ("publisher's context is invalid"); once it is
@@ -581,11 +719,11 @@ class SimulationNode(Node):
             self.viewer = None
 
 
-def main(args=None):
-    """Main function for the simulation node."""
+def main(args: list[str] | None = None) -> None:
+    """Run the node until it is interrupted, then shut it down cleanly (see Shutting down)."""
     rclpy.init(args=args)
     node = SimulationNode()
-    
+
     # Keep the node running
     try:
         rclpy.spin(node)

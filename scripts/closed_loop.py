@@ -29,7 +29,7 @@ publish /sense/boat_info, /sense/wind and /sense/collision, and apply
 
 With ``--sim unity`` the physics is a protocol simulator instead of MuJoCo
 (docs/sim_protocol.md; the Unity game's headless server, or any other), stepped
-in lockstep through sim_bridge.ProtocolPhysics: waves, gusts, shifts and
+in lockstep through protocol_bridge.ProtocolPhysics: waves, gusts, shifts and
 heel come from there, the nodes are the same.
 
     python3 scripts/closed_loop.py unity_sprint --sim unity
@@ -58,7 +58,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 # The working tree, not the colcon install, so local edits are what runs.
-for _pkg in ("simulation", "controller", "route_follower", "graph_route_planner", "sim_bridge", "sim_protocol"):
+for _pkg in ("simulation", "controller", "route_follower", "graph_route_planner", "protocol_bridge", "sim_protocol"):
     sys.path.insert(0, str(REPO / "src" / _pkg))
 sys.path.insert(0, str(REPO / "scripts"))
 
@@ -84,7 +84,7 @@ SIM_PUBLISH_RATE = 60.0
 #: How often the trace records the boat's state.
 TRACE_RATE = 10.0
 #: The stack's parameters for the Unity boat (--sim unity).
-UNITY_PROFILE = REPO / "src" / "sim_bridge" / "resource" / "unity_profile.yaml"
+UNITY_PROFILE = REPO / "src" / "protocol_bridge" / "resource" / "unity_profile.yaml"
 #: Simulated time all node clocks start at. Arbitrary, but fixed.
 EPOCH = _datetime(2000, 1, 1)
 
@@ -247,7 +247,7 @@ class ClosedLoop:
         controller_overrides: controller parameters to change.
         physics: The boat's physics, instead of MuJoCo: an object with
             SailboatSimulation's step / get_status / in_collision / set_rudder /
-            set_sail_angle and a `timestep` (sim_bridge.ProtocolPhysics).
+            set_sail_angle and a `timestep` (protocol_bridge.ProtocolPhysics).
             `start` and `heading` are then the simulator's business.
         mission_at: Simulated second at which the mission is sent (default 0:
             at once). A race waits for its gun, as the stack has no start logic.
@@ -662,7 +662,7 @@ def main() -> int:
                             "sailing through ours (boat collisions off)")
     proto.add_argument("--profile", default=str(UNITY_PROFILE),
                        help="planner / follower parameters for the simulator's boat (default "
-                            "src/sim_bridge/resource/unity_profile.yaml); 'none' keeps the "
+                            "src/protocol_bridge/resource/unity_profile.yaml); 'none' keeps the "
                             "MuJoCo-tuned defaults. --set and --set-planner override it")
     proto.add_argument("--video", metavar="MP4",
                        help="render the simulator's camera during the run into this video "
@@ -700,7 +700,7 @@ def main() -> int:
     physics, mission_at = None, 0.0
     if args.sim == "unity":
         from scenario import read_scenario_data
-        from sim_bridge.physics import ProtocolPhysics, opponent_start
+        from protocol_bridge.physics import ProtocolPhysics, opponent_start
         data = read_scenario_data(scenario.path)
         data["wind"] = {"direction": scenario.wind_direction, "speed": scenario.wind_speed}
         options = {"hazards": args.hazards}

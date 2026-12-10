@@ -1,17 +1,72 @@
-"""Turning a body of water plus two points into a sailed route."""
+"""Plan a sailed route between two points on a map.
+
+There are two ways in, which give the same routes:
+
+- `plan_route` builds everything from scratch for one plan. Right for scripts, tests and the
+  command-line tool.
+- `CachedPlanner` keeps the wind-independent visibility graph between plans. Right for anything
+  that plans again and again on one map, such as the ROS node and the viewer: after the first
+  plan, a new wind or a new start and goal cost a fraction of it.
+
+Both take the map's water, a start and a goal as ``(east, north)`` in metres, a SailingModel
+(the wind) and a PlannerConfig, and return a Route.
+
+```python
+from graph_route_planner.map_loader import load_map
+from graph_route_planner.planner import CachedPlanner, PlannerConfig, plan_route
+from graph_route_planner.sailing import SailingModel
+
+water = load_map("test").water
+config = PlannerConfig(margin=2.0, grid_spacing=6.0)   # a pond: small margin, fine grid
+start, goal = (-32.0, -40.0), (20.0, 38.0)
+
+route = plan_route(water, start, goal, SailingModel.from_bearing(30), config)
+if route.found:
+    print(len(route.waypoints), "waypoints,", round(route.duration, 1), "time units")
+
+planner = CachedPlanner(water, config)
+route = planner.plan(start, goal, SailingModel.from_bearing(30))  # builds the graph
+route = planner.plan(start, goal, SailingModel.from_bearing(60))  # only re-costs it
+```
+
+## How a plan runs
+
+1. **Pick the water** (`select_water`): the body of water containing the start, shrunk by the
+   margin. A goal elsewhere, on land, or too close to shore raises NoWaterError.
+2. **Build the graph** of legs the boat can sail; see the graph module.
+3. **Search** with Dijkstra. A leg costs its sailing time plus `PlannerConfig.segment_cost`.
+4. **Report** the route with its true sailing time (`true_duration`), without the shaping costs
+   the search added.
+
+## Starting near the shore
+
+A start inside the margin is not an error: a boat can drift there. It is connected through the
+real water instead, time spent in the strip costs extra (`PlannerConfig.shore_penalty`), and
+with a known heading the first leg is one the boat can take without tacking
+(`PlannerConfig.escape_max_turn`). A start on land can be moved onto the water first with
+`snap_to_water`, and a mark too close to shore moved clear with `snap_to_navigable`.
+
+## Units
+
+Positions and distances are in metres. Durations and costs are in the sailing model's time
+units (metres per polar speed unit), not seconds; only comparisons between them mean anything.
+See the sailing module.
+"""
 
 import logging
 import math
 import time
 from dataclasses import dataclass
 
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 from shapely.prepared import prep
 
 from graph_route_planner.geometry import bbox_diagonal, component_containing, polygons_of
-from graph_route_planner.graph import (
+from graph_route_planner.graph import (  # noqa: F401  (Graph, Position: re-exported)
+    Graph,
+    Position,
     build_graph,
     cost_pairs,
     dijkstra,
@@ -28,12 +83,8 @@ from graph_route_planner.sailing import SailingModel
 
 log = logging.getLogger(__name__)
 
-Position = tuple[float, float]
-#: Adjacency: node -> {neighbour: cost in time units}.
-Graph = dict[Position, dict[Position, float]]
 
-
-def true_duration(path, model: SailingModel) -> float:
+def true_duration(path: list[Position] | None, model: SailingModel) -> float:
     """The boat's own sailing time along `path`, with no shaping cost in it.
 
     Dijkstra's total includes `segment_cost`, which is a search bias rather than
@@ -66,56 +117,8 @@ class NoWaterError(Exception):
 class PlannerConfig:
     """Tuning for a planning run.
 
-    Args:
-        margin: Clearance kept from shore and islands, in metres.
-        grid_spacing: Spacing of the open-water waypoint grid, in metres.
-        merge_threshold: Nodes closer than this are merged; 0 disables.
-        enable_pruning: Drop edges that lead away from the goal.
-        max_leg_distance: Longest leg considered, in metres, or None to derive
-            it from the map — the navigable area's bounding-box diagonal, which
-            is the smallest limit that never truncates a legal leg.
-
-            Skipping long pairs is an optimisation: it avoids O(n^2) visibility
-            checks. But a fixed limit is a scale assumption, and setting it
-            below the map's longest crossing silently changes the answer — a
-            leg the boat could sail in one go is never offered, so the route
-            detours through a waypoint it does not need. Prefer None unless you
-            are deliberately trading accuracy for speed on a large map.
-        min_leg_distance: Shortest leg considered, in metres. 0 disables.
-            Suppresses fiddly hops the boat cannot usefully sail. Raising it
-            can disconnect the graph and leave no route at all — including
-            between a start and goal closer together than this.
-        segment_cost: A fixed charge, in time units, added to every leg.
-
-            Time alone prices an 8 m repositioning hop at 8 m of sailing and
-            nothing else, so the search takes one to gain a fraction of a
-            percent — producing routes that reach a mark via a stub and a sharp
-            turn. Every leg boundary is a turn, and a turn is where the boat
-            stops making progress while it settles, which time-only costing has
-            no way to express. This charge is that missing term.
-
-            It is a shaping cost, not a physical one: it steers the search but
-            never appears in `Route.duration`. It cannot make an unsailable
-            heading sailable, so a beat still tacks however high it is set. Set
-            it to 0 to recover pure time-optimal routing.
-        shore_penalty: Extra weight on time spent inside the margin, for a start
-            that has drifted there.
-
-            Such a start is attached through the real water rather than the
-            eroded area, so the route can begin with a leg out of the strip.
-            Every second of that leg spent in the strip costs ``1 +
-            shore_penalty`` seconds. At a large value the search first gets the
-            boat off the shore as quickly as it can — on a sailable heading —
-            and only then optimises the rest, rather than running along the
-            shore inside the margin because it happens to point at the goal.
-            0 makes the strip legal but free. Like segment_cost it shapes the
-            search only and never appears in `Route.duration`.
-        escape_max_turn: For a start inside the margin whose heading is known,
-            the largest turn onto the first leg, in degrees. That leg must also
-            stay on the boat's current tack. A boat near the shore may have no
-            speed, and then it can neither tack (no momentum to carry the bow
-            through the wind) nor bear away far (the bow swings into a lee
-            shore). If no such leg leads anywhere, any sailable leg is allowed.
+    The defaults suit a lake of a few hundred metres; on a pond use a smaller margin and grid,
+    on a large map a coarser grid and a max_leg_distance (as the viewer does by default).
 
     Raises:
         ValueError: If the leg bounds are negative or leave no legal range, or
@@ -124,14 +127,74 @@ class PlannerConfig:
     """
 
     margin: float = 5.0
+    """Clearance kept from shore and islands, in metres."""
+
     grid_spacing: float = 15.0
+    """Spacing of the open-water waypoint grid, in metres.
+
+    Finer finds better tacks, but the graph grows with the square of the node count.
+    """
+
     merge_threshold: float = 3.0
+    """Nodes closer than this (metres) are merged into one; 0 disables."""
+
     enable_pruning: bool = True
+    """Drop edges that lead away from the goal before searching (a heuristic; see graph)."""
+
     max_leg_distance: float | None = None
+    """Longest leg considered, in metres, or None to derive it from the map.
+
+    The derived limit is the navigable area's bounding-box diagonal, the smallest limit that
+    never truncates a legal leg.
+
+    Skipping long pairs is an optimisation: it avoids O(n^2) visibility checks. But a fixed
+    limit is a scale assumption, and setting it below the map's longest crossing silently
+    changes the answer: a leg the boat could sail in one go is never offered, so the route
+    detours through a waypoint it does not need. Prefer None unless you are deliberately
+    trading accuracy for speed on a large map.
+    """
+
     min_leg_distance: float = 0.0
+    """Shortest leg considered, in metres; 0 disables.
+
+    Suppresses fiddly hops the boat cannot usefully sail. Raising it can disconnect the graph
+    and leave no route at all, including between a start and goal closer together than this.
+    """
+
     segment_cost: float = 1.0
+    """A fixed charge added to every leg, in the sailing model's time units.
+
+    Time alone prices an 8 m repositioning hop at 8 m of sailing and nothing else, so the
+    search takes one to gain a fraction of a percent, producing routes that reach a mark via a
+    stub and a sharp turn. Every leg boundary is a turn, and a turn is where the boat stops
+    making progress while it settles, which time-only costing has no way to express. This
+    charge is that missing term.
+
+    It is a shaping cost, not a physical one: it steers the search but never appears in
+    `Route.duration`. It cannot make an unsailable heading sailable, so a beat still tacks
+    however high it is set. Set it to 0 to recover pure time-optimal routing.
+    """
+
     shore_penalty: float = 20.0
+    """Extra weight on time spent inside the margin, for a start that has drifted there.
+
+    Such a start is attached through the real water rather than the eroded area, so the route
+    can begin with a leg out of the strip. Each time unit of that leg spent in the strip costs
+    ``1 + shore_penalty`` time units. At a large value the search first gets the boat off the
+    shore as quickly as it can (on a sailable heading) and only then optimises the rest,
+    rather than running along the shore inside the margin because it happens to point at the
+    goal. 0 makes the strip legal but free. Like segment_cost it shapes the search only and
+    never appears in `Route.duration`.
+    """
+
     escape_max_turn: float = 45.0
+    """Largest turn onto the first leg, in degrees, for a start inside the margin.
+
+    Applies only when the boat's heading is known, and that leg must also stay on the boat's
+    current tack. A boat near the shore may have no speed, and then it can neither tack (no
+    momentum to carry the bow through the wind) nor bear away far (the bow swings into a lee
+    shore). If no such leg leads anywhere, any sailable leg is allowed.
+    """
 
     def __post_init__(self) -> None:
         if self.min_leg_distance < 0.0:
@@ -152,7 +215,7 @@ class PlannerConfig:
             )
 
 
-def resolve_max_leg(config: PlannerConfig, navigable) -> float:
+def resolve_max_leg(config: PlannerConfig, navigable: BaseGeometry) -> float:
     """Settle the longest-leg limit for one planning run.
 
     An explicit ``max_leg_distance`` always wins. Otherwise it is derived from
@@ -190,18 +253,16 @@ class Route:
     either way — so returning None instead would throw that away. Keeping every
     field concrete also spares callers from narrowing an Optional just to take
     a length.
-
-    Args:
-        waypoints: The sailed path. Empty if no route exists.
-        duration: Total time in the model's units. Infinite if no route exists.
-        navigable: The eroded water the search actually ran on.
-        graph: The visibility graph that was searched.
     """
 
     waypoints: list[Position]
+    """The sailed path, start and goal included; empty if no route exists."""
     duration: float
+    """Total sailing time in the model's units; infinite if no route exists."""
     navigable: BaseGeometry
+    """The eroded water the search actually ran on."""
     graph: Graph
+    """The graph that was searched, start and goal attached."""
 
     @property
     def found(self) -> bool:
@@ -209,7 +270,7 @@ class Route:
         return bool(self.waypoints)
 
 
-def safe_part_index(parts: list, point: Position) -> int | None:
+def safe_part_index(parts: list[Polygon], point: Position) -> int | None:
     """Which piece of eroded water a point belongs to.
 
     A point inside a piece belongs to it. A point in the shore strip belongs to
@@ -234,7 +295,8 @@ def safe_part_index(parts: list, point: Position) -> int | None:
     return min(range(len(parts)), key=lambda i: parts[i].distance(p))
 
 
-def select_water(water, start: Position, goal: Position, margin: float):
+def select_water(water: BaseGeometry, start: Position, goal: Position,
+                 margin: float) -> tuple[Polygon, Polygon]:
     """Reduce a whole map to the water body and eroded area the boat can use.
 
     Two steps, either of which can legitimately fail:
@@ -290,7 +352,8 @@ def select_water(water, start: Position, goal: Position, margin: float):
     return body, parts[goal_index]
 
 
-def select_navigable(water, start: Position, goal: Position, margin: float):
+def select_navigable(water: BaseGeometry, start: Position, goal: Position,
+                     margin: float) -> Polygon:
     """The eroded polygon to plan over; see `select_water`.
 
     Returns:
@@ -303,13 +366,15 @@ def select_navigable(water, start: Position, goal: Position, margin: float):
     return select_water(water, start, goal, margin)[1]
 
 
-#: How far inside the eroded area a snapped point is placed, in metres. A point
-#: exactly on the boundary is only inside up to floating-point error, so it is
-#: nudged clear of it.
 SNAP_INSET = 0.05
+"""How far inside the eroded area a snapped point is placed, in metres.
+
+A point exactly on the boundary is only inside up to floating-point error, so it is nudged
+clear of it.
+"""
 
 
-def snap_to_navigable(water, point: Position, margin: float) -> Position:
+def snap_to_navigable(water: BaseGeometry, point: Position, margin: float) -> Position:
     """Move a point that lies within the margin of shore just inside it.
 
     Used for mission via points: a mark placed closer to shore than the margin
@@ -341,7 +406,7 @@ def snap_to_navigable(water, point: Position, margin: float) -> Position:
                         f"the {margin} m shore margin")
 
 
-def snap_to_water(water, point: Position) -> Position:
+def snap_to_water(water: BaseGeometry, point: Position) -> Position:
     """Move a point that lies on land onto the nearest water.
 
     A grounded boat's reference point can end up just over the shoreline, and
@@ -366,7 +431,7 @@ def snap_to_water(water, point: Position) -> Position:
     return _move_inside(parts[safe_part_index(parts, point)], point, "land")
 
 
-def _move_inside(area, point: Position, what: str) -> Position:
+def _move_inside(area: Polygon, point: Position, what: str) -> Position:
     """The point, or the nearest position `SNAP_INSET` inside `area`.
 
     Args:
@@ -386,7 +451,8 @@ def _move_inside(area, point: Position, what: str) -> Position:
     gap = math.hypot(dx, dy)
     # The step from the point to its nearest boundary point is normal to the
     # boundary and points inwards, so continuing along it moves clear of it.
-    candidates = [(edge.x + dx / gap * SNAP_INSET, edge.y + dy / gap * SNAP_INSET)] if gap > 0 else []
+    candidates = ([(edge.x + dx / gap * SNAP_INSET, edge.y + dy / gap * SNAP_INSET)]
+                  if gap > 0 else [])
     candidates.append((edge.x, edge.y))
     for candidate in candidates:
         if area.covers(Point(candidate)):
@@ -394,9 +460,10 @@ def _move_inside(area, point: Position, what: str) -> Position:
     raise NoWaterError(f"could not move {point} clear of {what}")
 
 
-def search_from_strip(graph: dict, start: Position, goal: Position, candidates: list,
-                      body, navigable, model: SailingModel, max_leg: float,
-                      config: PlannerConfig, heading: float | None):
+def search_from_strip(graph: Graph, start: Position, goal: Position,
+                      candidates: list[Position], body: Polygon, navigable: BaseGeometry,
+                      model: SailingModel, max_leg: float, config: PlannerConfig,
+                      heading: float | None) -> tuple[list[Position] | None, float | None]:
     """Attach a start inside the margin to `graph`, then search.
 
     With a known heading, the first leg is limited to what the boat can do
@@ -417,9 +484,9 @@ def search_from_strip(graph: dict, start: Position, goal: Position, candidates: 
         heading: The boat's heading, compass degrees, or None.
 
     Returns:
-        Dijkstra's ``(path, cost)``.
+        Dijkstra's ``(path, cost)``; ``(None, None)`` if there is no route.
     """
-    def attempt(limit_heading):
+    def attempt(limit_heading: float | None) -> tuple[list[Position] | None, float | None]:
         graph[start] = escape_edges(
             start, candidates, body, navigable, model, max_leg,
             config.min_leg_distance, config.segment_cost, config.shore_penalty,
@@ -462,23 +529,30 @@ class CachedPlanner:
         config: Tuning. Defaults to ``PlannerConfig()``.
     """
 
-    #: How many winds to keep costed graphs for. Small on purpose — the graph is
-    #: large, and a wind that drifts back and forth only needs the last few.
     MEMO_SIZE = 4
+    """How many winds to keep costed graphs for.
 
-    def __init__(self, water, config: PlannerConfig | None = None) -> None:
-        self.water = water
-        self.config = config or PlannerConfig()
-        self._body = None
-        self._parts: list = []
+    Small on purpose: the graph is large, and a wind that drifts back and forth only needs the
+    last few.
+    """
+
+    def __init__(self, water: BaseGeometry, config: PlannerConfig | None = None) -> None:
+        self.water: BaseGeometry = water
+        """The map's navigable geometry."""
+        self.config: PlannerConfig = config or PlannerConfig()
+        """The tuning, fixed for the planner's lifetime; make a new planner to change it."""
+        # The cache, empty until the first plan; see _rebuild.
+        self._body: Polygon | None = None
+        self._parts: list[Polygon] = []
         self._part_index: int | None = None
-        self._navigable = None
-        self._inside = None
+        self._navigable: Polygon | None = None
+        self._inside = None              # prepared self._navigable, for fast covers()
         self._nodes: list[Position] = []
         self._pairs: list[tuple[int, int]] = []
         self._max_leg = 0.0
-        self._costed: dict = {}
-        self.builds = 0          # how many times the geometry was rebuilt
+        self._costed: dict[tuple, Graph] = {}
+        self.builds: int = 0
+        """How many times the visibility graph was built; for tests and logging."""
 
     def _usable(self, start: Position, goal: Position) -> bool:
         """Whether the cached area can serve this query."""
@@ -515,7 +589,7 @@ class CachedPlanner:
         log.info("visibility graph built: %d nodes, %d pairs (build #%d)",
                  len(self._nodes), len(self._pairs), self.builds)
 
-    def _base_graph(self, model: SailingModel) -> dict:
+    def _base_graph(self, model: SailingModel) -> Graph:
         """The cached graph costed for `model`, memoised per wind."""
         key = (model.wind_from, model.no_go_deg, self.config.segment_cost)
         graph = self._costed.get(key)
@@ -526,7 +600,7 @@ class CachedPlanner:
             self._costed[key] = graph
         return graph
 
-    def _attach(self, graph: dict, point: Position, model: SailingModel) -> None:
+    def _attach(self, graph: Graph, point: Position, model: SailingModel) -> None:
         """Add one query point and its edges to `graph`, in place."""
         charge = self.config.segment_cost
         graph.setdefault(point, {})
@@ -612,14 +686,14 @@ class CachedPlanner:
                      navigable=self._navigable, graph=graph)
 
 
-def plan_route(water, start: Position, goal: Position,
+def plan_route(water: BaseGeometry, start: Position, goal: Position,
                model: SailingModel | None = None,
                config: PlannerConfig | None = None,
                heading: float | None = None) -> Route:
     """Plan a sailing route between two points on a map.
 
     Args:
-        water: Navigable geometry, e.g. ``SailMap.water`` or ``Scenario.water``.
+        water: Navigable geometry, e.g. ``SailMap.water``.
         start: Start position, ``(east, north)`` in metres.
         goal: Goal position, ``(east, north)`` in metres.
         model: The boat's sailing model. Defaults to a northerly wind.

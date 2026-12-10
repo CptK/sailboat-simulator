@@ -1,3 +1,4 @@
+[](){#llm-pilot-page}
 # LLM pilot – sailboat simulator
 
 A Claude model steers the simulated boat. Each decision it gets the onboard camera
@@ -120,7 +121,7 @@ python3 -c "import json,sys;[print(f\"{(e:=json.loads(l))['t']:6.0f}s {e['turn_d
 ## Code structure
 
 - `scripts/llm_pilot.py`: the command line only.
-- The code is the `sail_pilot` package in `src/sail_pilot/`. It's a plain Python
+- The code is the `vision_pilot` package in `src/vision_pilot/`. It's a plain Python
   package, not built by colcon.
 
 | Module | Content |
@@ -137,7 +138,7 @@ python3 -c "import json,sys;[print(f\"{(e:=json.loads(l))['t']:6.0f}s {e['turn_d
 `decide(observation) -> Decision` and `settings() -> dict`, then pass it to
 `PilotRun(...).run(pilot)`.
 
-**Tests** (no API calls): `pytest src/sail_pilot/test` (81 tests).
+**Tests** (no API calls): `pytest src/vision_pilot/test`.
 
 ## Scenarios and maps
 

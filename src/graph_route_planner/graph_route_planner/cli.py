@@ -1,27 +1,59 @@
-"""Non-interactive entry point: plan once, print the legs, save the plots.
+"""Plan one route on a map from the command line: print the legs, save and show the plots.
 
-    python -m graph_route_planner.cli                    # built-in synthetic scenario
-    python -m graph_route_planner.cli maps/Landgraben.kml
+A quick check that a map and the planner work together, without ROS or a simulation. For tuning
+the planner interactively, use the viewer instead.
+
+```sh
+python -m graph_route_planner.cli                     # the landgraben map, wind from the north
+python -m graph_route_planner.cli kornaten --wind 90  # a catalog name, a file in maps/, a path
+ros2 run graph_route_planner graph_route_planner_cli landgraben --wind 45 --grid 8
+```
+
+A map has no start or goal, so the route runs between the two points of the largest body of
+water that lie farthest apart (at least 1.5 margins from shore).
+
+## Options
+
+- `map`: a name from maps/catalog.yaml, a KML file in maps/, or a path; default landgraben.
+- `--wind`: the bearing the wind blows from, degrees (0 = north, the default).
+- `--margin`, `--grid`, `--merge`, `--min-leg`, `--max-leg`: the planner's settings, in metres;
+  see PlannerConfig. The defaults are 5, 12, 3, 0 and the map's own span.
+- `-v`: log the planner's internals (timings, graph size).
+
+## Output
+
+- On the terminal: the endpoints, a check that every leg is sailable, and a table of the
+  waypoints with each leg's angle off the wind and its polar speed.
+- `sail_path_wind.png` (the route on the map, next to the polar diagram) and `full_graph.png`
+  (the whole search graph), written to the current directory and then shown in windows. With a
+  non-interactive backend (`MPLBACKEND=Agg`) only the files are written.
+
+If the map cannot be loaded, the settings leave no legal leg, the endpoints are not connected by
+water, or no route is found, it prints why and exits with status 1, without plotting. A route with an unsailable leg (a planner bug) is still plotted, but
+also exits with status 1.
 """
 
 import argparse
 import logging
 import math
+import sys
 
 import matplotlib.pyplot as plt
+from shapely.geometry.base import BaseGeometry
 
-from graph_route_planner import DEFAULT_MAP
 from graph_route_planner.geometry import polygons_of
-from graph_route_planner.map_loader import load_kml
-from graph_route_planner.planner import NoWaterError, PlannerConfig, Position, plan_route
+from graph_route_planner.map_loader import load_map
+from graph_route_planner.planner import NoWaterError, PlannerConfig, Position, Route, plan_route
 from graph_route_planner.plotting import plot_environment, plot_graph, plot_polar
 from graph_route_planner.sailing import SailingModel
-from graph_route_planner.scenario import synthetic
 
 log = logging.getLogger(__name__)
 
+DEFAULT_CLI_MAP = "landgraben"
+"""The map planned on when none is given: a catalog name in maps/catalog.yaml."""
 
-def farthest_pair(navigable) -> tuple[Position, Position]:
+
+def farthest_pair(navigable: BaseGeometry) -> tuple[Position, Position]:
     """Pick two far-apart navigable points, for demoing a map with no endpoints.
 
     A KML has no start or goal, so the CLI invents them. Uses the eroded
@@ -51,8 +83,13 @@ def farthest_pair(navigable) -> tuple[Position, Position]:
     return pair
 
 
-def describe(route, model: SailingModel) -> None:
-    """Print each leg's heading off the wind and resulting speed."""
+def describe(route: Route, model: SailingModel) -> None:
+    """Print the route's waypoints, with each leg's angle off the wind and its polar speed.
+
+    Args:
+        route: A found route.
+        model: The sailing model it was planned with.
+    """
     print(f"\nPath found: {len(route.waypoints)} waypoints, "
           f"total time = {route.duration:.2f} units\n")
     print("Waypoint  |  Position         |  Heading vs wind  |  Speed")
@@ -63,15 +100,20 @@ def describe(route, model: SailingModel) -> None:
             continue
         alpha = math.degrees(model.angle_off_wind(route.waypoints[i - 1], wp))
         spd = model.polar_speed(math.radians(alpha))
-        print(f"  [{i}]      ({wp[0]:5.1f}, {wp[1]:5.1f})   {alpha:5.1f}° from wind   {spd:.1f} kn")
+        print(f"  [{i}]      ({wp[0]:5.1f}, {wp[1]:5.1f})   "
+              f"{alpha:5.1f}° from wind   {spd:.1f} kn")
 
 
-def main() -> None:
-    """Entry point: ``python -m graph_route_planner.cli [map.kml]``."""
+def main() -> int:
+    """Entry point: ``python -m graph_route_planner.cli [map] [options]``; see the module.
+
+    Returns:
+        The exit status: 0 for a sailable route, 1 if there is none or a leg is unsailable.
+    """
     ap = argparse.ArgumentParser(description="Graph-based sailing route planner")
-    ap.add_argument("kml", nargs="?",
-                    help=f"KML map to plan on (default: the synthetic scenario; "
-                         f"try {DEFAULT_MAP.name})")
+    ap.add_argument("map", nargs="?", default=DEFAULT_CLI_MAP,
+                    help="map to plan on: a catalog name, a file in maps/, or a path "
+                         f"(default: {DEFAULT_CLI_MAP})")
     ap.add_argument("--wind", type=float, default=0.0,
                     help="bearing the wind blows FROM, degrees (0 = north)")
     ap.add_argument("--margin", type=float, default=5.0, help="shore clearance, metres")
@@ -88,33 +130,29 @@ def main() -> None:
                         format="%(message)s")
 
     model = SailingModel.from_bearing(args.wind)
-    config = PlannerConfig(margin=args.margin, grid_spacing=args.grid,
-                           merge_threshold=args.merge,
-                           min_leg_distance=args.min_leg,
-                           max_leg_distance=args.max_leg)
 
     try:
-        if args.kml:
-            sail_map = load_kml(args.kml)
-            water = sail_map.water
-            print(f"Loaded '{sail_map.name}': {len(sail_map.features)} features, "
-                  f"{len(sail_map.components)} navigable body(ies)")
-            # Nudge the endpoints inside the shore margin so they stay on water.
-            start, goal = farthest_pair(sail_map.components[0].buffer(-args.margin * 1.5))
-        else:
-            scene = synthetic()
-            water, start, goal = scene.water, scene.start, scene.goal
-            print(f"Scenario: {scene.name}")
+        config = PlannerConfig(margin=args.margin, grid_spacing=args.grid,
+                               merge_threshold=args.merge,
+                               min_leg_distance=args.min_leg,
+                               max_leg_distance=args.max_leg)
+        sail_map = load_map(args.map)
+        water = sail_map.water
+        print(f"Loaded '{sail_map.name}': {len(sail_map.features)} features, "
+              f"{len(sail_map.components)} navigable body(ies)")
+        # Nudge the endpoints inside the shore margin so they stay on water.
+        start, goal = farthest_pair(sail_map.components[0].buffer(-args.margin * 1.5))
 
         print(f"Planning from {start} to {goal} …")
         route = plan_route(water, start, goal, model=model, config=config)
-    except NoWaterError as e:
+    except (NoWaterError, ValueError, OSError) as e:
+        # No water between the endpoints, leg bounds that leave no legal leg, a missing map.
         print(f"✗  {e}")
-        return
+        return 1
 
     if not route.found:
         print("No route found. Try reducing the margin.")
-        return
+        return 1
 
     unsailable = [i for i in range(len(route.waypoints) - 1)
                   if not model.heading_is_sailable(route.waypoints[i], route.waypoints[i + 1])]
@@ -138,7 +176,8 @@ def main() -> None:
     plt.savefig("full_graph.png", dpi=150)
     print("Saved → full_graph.png")
     plt.show()
+    return 1 if unsailable else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -115,8 +115,8 @@ graph_route_planner_node:
     # drifted there (or starts there).
     #
     # Such a boat cannot be routed through the margin-eroded water at all, so its
-    # first leg is planned through the real water instead, and each second of it
-    # spent inside the margin costs 1 + shore_penalty seconds. At a large value
+    # first leg is planned through the real water instead, and each time unit of
+    # it spent inside the margin costs 1 + shore_penalty time units. At a large value
     # the planner first gets the boat off the shore as quickly as it can on a
     # sailable heading — on a lee shore that is a close reach, not straight away
     # from land — and only then heads for the via point. 0 makes the strip legal

@@ -298,7 +298,7 @@ harness (rewards, logging), never for the policy. `action_mode="heading"`
 makes the action a compass heading that the [autopilot](#heading) steers, as
 a VLA that says "head south" would.
 
-**ROS.** `sim_bridge_node` publishes only the topics the profile allows
+**ROS.** `protocol_bridge_node` publishes only the topics the profile allows
 ([topics](#as-ros-nodes)): with `vla` there is no `/sense/boat_info`, only
 `/sense/camera/onboard` and `/mission/instruction`. Set the profile in the
 scenario or override it: `scripts/unity_live.sh unity_sprint sensors:=navigator`.
@@ -331,7 +331,7 @@ changes nothing. Every message and field: [Simulator protocol](sim_protocol.md).
 ## As ROS nodes
 
 To replace a part of the navigation stack (say, a planner of your own), write
-a ROS 2 node against the stack's topics. `sim_bridge_node` provides them for
+a ROS 2 node against the stack's topics. `protocol_bridge_node` provides them for
 Unity and `simulation_node` for MuJoCo, so the same node runs in both.
 Message types are in `src/boat_msgs/msg`. The heading level is
 `/planning/desired_heading`: publish it from your node and leave

@@ -17,13 +17,13 @@ controller are the same as in launch.py.
 Launch arguments:
     sim           "mujoco" (default): the MuJoCo simulation node. "unity": a
                   simulator behind the simulator protocol (docs/sim_protocol.md),
-                  the Unity game's server or any other, through sim_bridge_node;
+                  the Unity game's server or any other, through protocol_bridge_node;
                   it needs scenario, and map must be the scenario's map.
     scenario      sim unity: the scenario file the simulator loads; the bridge
                   sends its wind and waypoints (at the start gun, if it has a
                   course). unity_url, unity_step, seed, wave_height, hazards,
                   opponent, sensors and camera_rate are passed to
-                  sim_bridge.launch.py. The scenario's sensor profile (or
+                  protocol_bridge.launch.py. The scenario's sensor profile (or
                   sensors:=navigator, ...) decides which /sense, /chart and
                   /mission topics a policy may use; the bridge also publishes
                   /sense/boat_info and /sense/wind for controller_node.
@@ -132,9 +132,9 @@ def generate_launch_description():
     is_unity = PythonExpression(["'", LaunchConfiguration('sim'), "' == 'unity'"])
 
     # The boat's parameters over each package's own: Unity's boat is bigger and
-    # turns slower (src/sim_bridge/resource/unity_profile.yaml); for MuJoCo each
+    # turns slower (src/protocol_bridge/resource/unity_profile.yaml); for MuJoCo each
     # package's parameters.yaml again, i.e. nothing changes.
-    unity_profile = PathJoinSubstitution([FindPackageShare('sim_bridge'), 'resource', 'unity_profile.yaml'])
+    unity_profile = PathJoinSubstitution([FindPackageShare('protocol_bridge'), 'resource', 'unity_profile.yaml'])
 
     def profile_for(package):
         own = PathJoinSubstitution([FindPackageShare(package), 'resource', 'parameters.yaml'])
@@ -143,7 +143,7 @@ def generate_launch_description():
 
     bridge_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            PathJoinSubstitution([FindPackageShare('sim_bridge'), 'launch', 'sim_bridge.launch.py'])
+            PathJoinSubstitution([FindPackageShare('protocol_bridge'), 'launch', 'protocol_bridge.launch.py'])
         ),
         launch_arguments={
             'scenario': LaunchConfiguration('scenario'),

@@ -7,31 +7,55 @@ When the course is wider than the minimap's view, it zooms in and follows the
 boat, which stays in the centre; a scale bar shows how far the view reaches.
 A course that fits is shown whole. Drawn with PIL rather than MuJoCo: the map
 is rasterised once, and each frame only crops it and draws a few lines on top.
+
+The simulation node, render_video and vision_pilot draw it in the bottom-left corner of their
+videos (video_overlay.picture_in_picture):
+
+```python
+from simulation.minimap import Minimap
+
+minimap = Minimap(280, 210, water=None, boat=(0.0, 0.0), buoys=[(50.0, 0.0, 1.0, 0.5, 0.0)])
+minimap.set_route([(0.0, 0.0), (50.0, 0.0)])
+image = minimap.render(10.0, 0.0, yaw=0.0)     # RGB, shape (210, 280, 3)
+```
 """
 
+from __future__ import annotations
+
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-WATER_COLOR = (40, 90, 150)
-LAND_COLOR = (95, 130, 70)
-ROUTE_COLOR = (255, 220, 60)
-TRACK_COLOR = (255, 255, 255)
-BOAT_COLOR = (230, 40, 40)
-DEFAULT_BUOY_COLOR = (255, 140, 0)
-SCALE_BAR_COLOR = (255, 255, 255)
+if TYPE_CHECKING:
+    from shapely.geometry.base import BaseGeometry
 
-#: Extra space around a course shown whole, as a fraction of its extent.
+WATER_COLOR = (40, 90, 150)
+"""RGB of water: open water, and the map's navigable water."""
+LAND_COLOR = (95, 130, 70)
+"""RGB of land: everything outside a map's water."""
+ROUTE_COLOR = (255, 220, 60)
+"""RGB of the planned route."""
+TRACK_COLOR = (255, 255, 255)
+"""RGB of the track the boat has sailed."""
+BOAT_COLOR = (230, 40, 40)
+"""RGB of the boat's arrow."""
+DEFAULT_BUOY_COLOR = (255, 140, 0)
+"""RGB of a buoy given without a colour."""
+SCALE_BAR_COLOR = (255, 255, 255)
+"""RGB of the scale bar and its label."""
+
 PADDING = 0.05
-#: Smallest extent (m) of open water shown whole, so it is not over-zoomed.
+"""Extra space around a course shown whole, as a fraction of its extent."""
 MIN_OPEN_WATER_EXTENT = 100.0
-#: The track gets a new point only after the boat moved this far (m).
+"""Smallest extent (m) of open water shown whole, so it is not over-zoomed."""
 TRACK_STEP = 1.0
-#: Scale bar lengths (m) to choose from: the one nearest a quarter of the view.
+"""The track gets a new point only after the boat moved this far (m)."""
 SCALE_BAR_LENGTHS = (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000)
-#: Largest side (px) of the pre-rendered map; a bigger map is drawn coarser.
+"""Scale bar lengths (m) to choose from: the one nearest a quarter of the view."""
 MAX_BACKGROUND_SIDE = 8000
+"""Largest side (px) of the pre-rendered map; a bigger map is drawn coarser."""
 
 
 class Minimap:
@@ -42,22 +66,32 @@ class Minimap:
         water: The map's navigable water (shapely geometry), or None for open
             water. Everything outside the water is drawn as land.
         boat: The boat's start (east, north) in metres.
-        buoys: (east, north, r, g, b) per buoy, colour channels in [0, 1].
+        buoys: (east, north, r, g, b) per buoy, colour channels in [0, 1]; (east, north)
+            draws it orange.
         view_size: Width of the area shown (m) when following the boat. If the
             course is no wider than this — or view_size is None or <= 0 — the
             whole course is shown instead and the view does not move.
     """
 
-    def __init__(self, width: int, height: int, water=None,
-                 boat: tuple[float, float] = (0.0, 0.0), buoys=(),
-                 view_size: float | None = 300.0):
-        self.width = width
-        self.height = height
-        self.water = water if water is not None and not water.is_empty else None
-        self.buoys = list(buoys)
+    def __init__(self, width: int, height: int, water: BaseGeometry | None = None,
+                 boat: tuple[float, float] = (0.0, 0.0),
+                 buoys: list[tuple[float, ...]] | tuple = (),
+                 view_size: float | None = 300.0) -> None:
+        self.width: int = width
+        """Image width in pixels."""
+        self.height: int = height
+        """Image height in pixels."""
+        self.water: BaseGeometry | None = (
+            water if water is not None and not water.is_empty else None)
+        """The map's water; None for open water (also for empty water)."""
+        self.buoys: list[tuple[float, ...]] = list(buoys)
+        """(east, north) or (east, north, r, g, b) per buoy."""
         self.route: list[tuple[float, float]] = []
+        """The planned route's waypoints (east, north), as set_route last set them."""
         self.track: list[tuple[float, float]] = [tuple(boat)]
-        self.view_size = view_size if view_size and view_size > 0 else None
+        """Where the boat has been, a point every TRACK_STEP metres from its start."""
+        self.view_size: float | None = view_size if view_size and view_size > 0 else None
+        """Width in metres of the view when following the boat; None always shows it whole."""
 
         if self.water is not None:
             self._bounds = self.water.bounds
@@ -83,7 +117,7 @@ class Minimap:
         self._bounds = nb
         return grew
 
-    def _fit(self):
+    def _fit(self) -> None:
         """Choose between showing the whole course and following the boat."""
         x0, y0, x1, y1 = self._bounds
         w, h = x1 - x0, y1 - y0
@@ -108,7 +142,7 @@ class Minimap:
         return (self.width / 2 + (east - cx) * self._scale,
                 self.height / 2 - (north - cy) * self._scale)
 
-    def _draw_background(self):
+    def _draw_background(self) -> None:
         """Rasterise the map's land and water once, at the minimap's scale.
 
         The raster covers the map's bounds; anything beyond them is land (or
@@ -123,7 +157,7 @@ class Minimap:
         bw = max(1, math.ceil((x1 - x0) * scale))
         bh = max(1, math.ceil((y1 - y0) * scale))
 
-        def px(p):
+        def px(p: tuple[float, float]) -> tuple[float, float]:
             return ((p[0] - x0) * scale, (y1 - p[1]) * scale)
 
         image = Image.new("RGB", (bw, bh), LAND_COLOR)
@@ -155,13 +189,13 @@ class Minimap:
 
     # --- state -------------------------------------------------------------
 
-    def set_route(self, waypoints: list[tuple[float, float]]):
+    def set_route(self, waypoints: list[tuple[float, float]]) -> None:
         """The planned route as (east, north) waypoints; empty clears it."""
         self.route = [tuple(wp) for wp in waypoints]
         if self.water is None and any([self._include(*wp) for wp in self.route]):
             self._fit()
 
-    def update_boat(self, east: float, north: float):
+    def update_boat(self, east: float, north: float) -> None:
         """Record the boat's position in its track, and follow it if zoomed in."""
         last = self.track[-1]
         if math.hypot(east - last[0], north - last[1]) >= TRACK_STEP:
@@ -207,7 +241,8 @@ class Minimap:
             self._draw_scale_bar(draw)
         return np.asarray(image)
 
-    def _draw_boat(self, draw: ImageDraw.ImageDraw, east: float, north: float, yaw: float):
+    def _draw_boat(self, draw: ImageDraw.ImageDraw, east: float, north: float,
+                   yaw: float) -> None:
         """A dart pointing along the heading, at a fixed pixel size."""
         x, y = self.to_pixel(east, north)
         size = max(6, self.width // 22)
@@ -222,7 +257,7 @@ class Minimap:
         dart = [at(1.0, 0), at(-0.5, 0.45), at(-0.25, 0), at(-0.5, -0.45)]
         draw.polygon(dart, fill=BOAT_COLOR, outline=(255, 255, 255))
 
-    def _draw_scale_bar(self, draw: ImageDraw.ImageDraw):
+    def _draw_scale_bar(self, draw: ImageDraw.ImageDraw) -> None:
         """A labelled bar in the bottom-left corner, about a quarter of the view wide."""
         view_m = self.width / self._scale
         length = min(SCALE_BAR_LENGTHS, key=lambda m: abs(m - view_m / 4))

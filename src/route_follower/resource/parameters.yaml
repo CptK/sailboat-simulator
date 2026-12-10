@@ -11,17 +11,17 @@ route_follower_node:
     maneuver_threshold: 70
 
     # The wind speed above which jibing is considered unsafe, so a tack is used
-    # instead (in km/h).
+    # instead (in m/s, as /sense/wind reports it).
     safe_jibe_threshold: 15
 
-    # The step size in degrees used to swing the heading during a maneuver.
+    # Unused: maneuvers no longer ramp the heading in steps. Kept so the node
+    # still loads parameter files that set them.
     maneuver_heading_step_size: 10
 
-    # Multiplier applied to the maneuver heading step size for the command sent
-    # to the boat.
+    # Unused, as maneuver_heading_step_size.
     command_step_size_multiplier: 1.5
 
-    # The tolerance in degrees allowed for the boat's heading during a maneuver.
+    # How close to its target heading a maneuver counts as done, in degrees.
     heading_tolerance: 2
 
     # The maximum number of steps to cross the wind when tacking before the

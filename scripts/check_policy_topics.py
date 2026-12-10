@@ -7,8 +7,8 @@
 
 Run it beside a running graph (launch_graph.py sim:=unity plus the policy). It
 looks up what each policy node subscribes to and publishes, and compares that
-with what the profile gives a policy (sim_bridge.topics, the same table
-sim_bridge_node publishes by):
+with what the profile gives a policy (protocol_bridge.topics, the same table
+protocol_bridge_node publishes by):
 
 - subscribe: the profile's /sense, /chart and /mission topics, and /clock.
   /sense/boat_info and /sense/wind are published for the autopilot whatever the
@@ -17,7 +17,7 @@ sim_bridge_node publishes by):
   /control/rudder and /control/sail (--commands direct).
 
 Policy nodes are those given with --node, or by default every node but the
-stack's own (sim_bridge_node, controller_node, the planner and follower) and
+stack's own (protocol_bridge_node, controller_node, the planner and follower) and
 ROS's. Exits 1 if one does more than its profile allows. With --watch it keeps
 checking for that many seconds (a node may subscribe late).
 
@@ -35,11 +35,11 @@ from pathlib import Path
 import rclpy
 from rclpy.node import Node
 
-from sim_bridge.topics import POLICY_COMMANDS, check, policy_topics
+from protocol_bridge.topics import POLICY_COMMANDS, check, policy_topics
 from sim_protocol.sensors import SensorProfile
 
 #: Nodes of the stack and of ROS itself: not policies.
-HARNESS = {"sim_bridge_node", "controller_node", "graph_route_planner_node", "route_follower_node",
+HARNESS = {"protocol_bridge_node", "controller_node", "graph_route_planner_node", "route_follower_node",
            "simulation_node", "check_policy_topics", "launch_ros", "_ros2cli_daemon"}
 
 
