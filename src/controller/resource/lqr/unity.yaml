@@ -3,7 +3,7 @@
 # Model and fields as in mujoco.yaml. Selected by src/protocol_bridge/resource/unity_profile.yaml
 # (lqr_config: "unity").
 
-# Measured with scripts/identify_yaw.py (rudder step tests). The boat turns
+# Measured with scripts/tuning/identify_yaw.py (rudder step tests). The boat turns
 # about its keel: the yaw rate settles at speed * rudder / 4.67 m (the
 # keel-to-rudder distance), so authority grows with speed, not speed squared.
 # These are the realistic physics' values (it settles in ~0.31 s, with the

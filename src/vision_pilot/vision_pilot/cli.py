@@ -1,9 +1,9 @@
 """Let a vision-language model steer the boat: camera image + instruments in, course change out.
 
-    python3 scripts/llm_pilot.py landgraben --target green
-    python3 scripts/llm_pilot.py landgraben --target green --mode realtime
-    python3 scripts/llm_pilot.py kornaten --target red --model claude-haiku-5-5 --effort low
-    python3 scripts/llm_pilot.py landgraben --target green --pilot scripted   # no API needed
+    python3 scripts/bots/llm_pilot.py landgraben --target green
+    python3 scripts/bots/llm_pilot.py landgraben --target green --mode realtime
+    python3 scripts/bots/llm_pilot.py kornaten --target red --model claude-haiku-5-5 --effort low
+    python3 scripts/bots/llm_pilot.py landgraben --target green --pilot scripted   # no API needed
 
 Each decision, the pilot gets
   * the onboard camera image, with a bearing scale (degrees off the bow) and
@@ -39,7 +39,7 @@ in a row. Everything goes to runs/llm_<scenario>_<time>/:
     trajectory.png     the track on the map, with each decision
     recording.npz      for the video; video_<speedup>x.mp4 unless --no-video
 
-Requires the ROS environment (source install/setup.bash), as scripts/closed_loop.py.
+Requires the ROS environment (source install/setup.bash), as scripts/sim/closed_loop.py.
 The Claude pilot needs credentials: ANTHROPIC_API_KEY in the environment or in
 the repository's .env (git- and docker-ignored; copy .env.example).
 """
@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     say(f"  {shown_path(run_dir)}/trajectory.png, decisions.jsonl, frames/")
 
     if not args.no_video and scenario.video_enabled:
-        from simulation.render_video import render, video_name
+        from mujoco_sim.render_video import render, video_name
 
         speedup = args.speedup or scenario.video_speedup
         render(str(run_dir / "recording.npz"), str(run_dir / video_name(speedup)),

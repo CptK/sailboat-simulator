@@ -2,7 +2,8 @@
 
 The [simulator protocol][sim-protocol-page] is how simulators and their users talk: a WebSocket,
 JSON messages, one session at a time, in lockstep or in real time. Unity's sailing game serves
-it; this repository's MuJoCo simulation does not yet.
+it. This repository's MuJoCo simulation does not: it is the standalone simulator behind the ROS
+stack.
 
 ## How it fits together
 
@@ -10,8 +11,8 @@ SimClient connects to a simulator, loads a scenario, steps time and sends rudder
 message is checked against the protocol's models. On top of it are what a bot or a training
 script needs: course and land geometry, an Autopilot that steers by heading with the navigation
 stack's own controller, and a Gymnasium environment (SailEnv). The package also holds two things
-the ROS side shares: the scenario format with its checks (scripts/scenario.py re-exports it),
-and the sensor profiles that say what a policy may know (protocol_bridge publishes by them).
+the ROS side shares: the scenario format with its checks (the scripts import it through
+scripts/scenarios/scenario.py), and the sensor profiles that say what a policy may know (protocol_bridge publishes by them).
 
 The guide to all of it, with the Gymnasium observation and reward and a starter bot, is the
 [Python client and Gym][sim_protocol-sail-a-simulated-boat-from-python] page.

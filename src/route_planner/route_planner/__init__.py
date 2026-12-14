@@ -19,7 +19,7 @@ route_follower steers; route_follower started as a copy of this package.
     ros2 topic pub --once /planning/target_route boat_msgs/msg/Route \\
       "{waypoints: [{east: 40.0, north: 100.0}]}"
 
-launch/launch.py starts it with the simulation and the controller, and scripts/run_simulation.py
+launch/launch.py starts it with the simulation and the controller, and scripts/sim/run_simulation.py
 sends the scene and the route. Its topics and parameters are in route_planner.node.
 
 ## Without ROS

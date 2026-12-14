@@ -19,7 +19,7 @@ setup(
     zip_safe=True,
     maintainer='Marcus Kornmann',
     maintainer_email='marcus.kornmann@sailingteam.tu-darmstadt.de',
-    description='A simulator behind the simulator protocol (the Unity game) in place of simulation_node',
+    description='A simulator behind the simulator protocol (the Unity game) in place of mujoco_sim_node',
     license='Apache-2.0',
     extras_require={'test': ['pytest']},
     entry_points={

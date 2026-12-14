@@ -21,7 +21,7 @@ the route for `route_follower` and replans it when it goes stale.
 ```bash
 colcon build --packages-select graph_route_planner
 
-python3 scripts/run_simulation_graph.py                                    # the whole stack
+python3 scripts/sim/run_simulation_graph.py                                    # the whole stack
 ros2 run graph_route_planner graph_route_planner_cli kornaten --wind 90    # plan once, plot
 ros2 run graph_route_planner graph_route_planner_viewer landgraben         # click, tune, replan
 pytest src/graph_route_planner/test                                        # most need no ROS

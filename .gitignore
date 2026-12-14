@@ -213,8 +213,8 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-# Map previews from scripts/render_maps.py
+# Map previews from scripts/scenarios/render_maps.py
 map_previews/
 
-# Simulation runs (recording + video per run) from scripts/run_simulation_graph.py
+# Simulation runs (recording + video per run) from scripts/sim/run_simulation_graph.py
 runs/

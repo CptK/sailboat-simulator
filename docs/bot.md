@@ -301,7 +301,7 @@ a VLA that says "head south" would.
 **ROS.** `protocol_bridge_node` publishes only the topics the profile allows
 ([topics](#as-ros-nodes)): with `vla` there is no `/sense/boat_info`, only
 `/sense/camera/onboard` and `/mission/instruction`. Set the profile in the
-scenario or override it: `scripts/unity_live.sh unity_sprint sensors:=navigator`.
+scenario or override it: `scripts/sim/unity_live.sh unity_sprint sensors:=navigator`.
 
 ## Any language
 
@@ -332,7 +332,7 @@ changes nothing. Every message and field: [Simulator protocol](sim_protocol.md).
 
 To replace a part of the navigation stack (say, a planner of your own), write
 a ROS 2 node against the stack's topics. `protocol_bridge_node` provides them for
-Unity and `simulation_node` for MuJoCo, so the same node runs in both.
+Unity and `mujoco_sim_node` for MuJoCo, so the same node runs in both.
 Message types are in `src/boat_msgs/msg`. The heading level is
 `/planning/desired_heading`: publish it from your node and leave
 `controller_node` running; for direct control, publish `/control/*` and leave
@@ -366,7 +366,7 @@ follower idle: a node of your own publishes `/planning/desired_heading`, and
 `controller_node` needs `/sense/boat_info` and `/sense/wind`, so the bridge
 publishes them while the autopilot runs, whatever the profile says. Under a
 profile without them they are the autopilot's, not your node's: it must not
-subscribe to them. `scripts/check_policy_topics.py --scenario <file>` checks
+subscribe to them. `scripts/bots/check_policy_topics.py --scenario <file>` checks
 running nodes against the profile (what they subscribe to and publish), as a
 competition would. The planner loads its land from the map
 files in `maps/` (the `map` launch argument), whatever the chart says: the

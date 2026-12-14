@@ -11,8 +11,8 @@ status = physics.get_status()        # the keys SailboatSimulation.get_status() 
 physics.close()
 ```
 
-ProtocolPhysics has the methods of simulation.SailboatSimulation that the stack's simulation side
-uses, so scripts/closed_loop.py and protocol_bridge_node drive it as they drive MuJoCo. The
+ProtocolPhysics has the methods of mujoco_sim.SailboatSimulation that the stack's simulation side
+uses, so scripts/sim/closed_loop.py and protocol_bridge_node drive it as they drive MuJoCo. The
 conversions are those of the protocol spec's "Mapping to ROS and to Unity". There are no ROS
 imports here: closed_loop.py and the tests use it as a plain module.
 """

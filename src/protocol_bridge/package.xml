@@ -3,7 +3,7 @@
 <package format="3">
   <name>protocol_bridge</name>
   <version>0.2.0</version>
-  <description>A simulator behind the simulator protocol (docs/sim_protocol.md), such as the Unity game, in place of simulation_node</description>
+  <description>A simulator behind the simulator protocol (docs/sim_protocol.md), such as the Unity game, in place of mujoco_sim_node</description>
   <maintainer email="marcus.kornmann@sailingteam.tu-darmstadt.de">Marcus Kornmann</maintainer>
   <license>Apache-2.0</license>
   <exec_depend>rclpy</exec_depend>

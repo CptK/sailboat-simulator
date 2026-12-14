@@ -9,8 +9,8 @@ The easy way to make or change one is the editor — click to place the boat,
 waypoints and buoys, drag to move, see the planned route live, save:
 
 ```bash
-python scripts/scenario_editor.py landgraben                 # edit an existing one
-python scripts/scenario_editor.py my_course --map kornaten   # start a new one
+python scripts/scenarios/scenario_editor.py landgraben                 # edit an existing one
+python scripts/scenarios/scenario_editor.py my_course --map kornaten   # start a new one
 ```
 
 (It needs a display; in the container, `export DISPLAY=host.docker.internal:0`.
@@ -18,13 +18,13 @@ Saving rewrites the file, so comments inside it are not kept; the description
 is.) Run one with
 
 ```bash
-python scripts/run_simulation_graph.py --scenario landgraben
-python scripts/run_simulation_graph.py --list           # what is there
-python scripts/render_maps.py landgraben --scenarios    # see the course on its map
+python scripts/sim/run_simulation_graph.py --scenario landgraben
+python scripts/sim/run_simulation_graph.py --list           # what is there
+python scripts/scenarios/render_maps.py landgraben --scenarios    # see the course on its map
 ```
 
 The format, with every field (see [`sim_protocol/scenario.py`](../src/sim_protocol/sim_protocol/scenario.py)
-for details; `scripts/scenario.py` re-exports it, and the Python client runs the same checks):
+for details; `scripts/scenarios/scenario.py` re-exports it, and the Python client runs the same checks):
 
 ```yaml
 description: A lap around the island.          # optional, free text
@@ -303,6 +303,6 @@ the sail, as the scenario's `video` section says; rendering costs about 1 s per
 a run again, e.g. at real speed (it adds `video_1x.mp4`, keeping the other):
 
 ```bash
-ros2 run simulation render_video --speedup 1             # the latest run
-ros2 run simulation render_video runs/<run> --speedup 1  # a given one
+ros2 run mujoco_sim render_video --speedup 1             # the latest run
+ros2 run mujoco_sim render_video runs/<run> --speedup 1  # a given one
 ```

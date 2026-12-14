@@ -62,7 +62,8 @@ my_lake:
 ```
 
 A hand-drawn map is one or more polygons, e.g. drawn in Google Earth: the outline of the water,
-then each island inside it. Look at the result with `python scripts/render_maps.py my_lake`.
+then each island inside it. Look at the result with
+`python scripts/scenarios/render_maps.py my_lake`.
 The maps directory is the `sail_maps` package; an installed workspace reads its installed copy,
 so rebuild it after adding a file (`colcon build --packages-select sail_maps`), unless
 `SAIL_MAPS_DIR` points at the repository's `maps/`.

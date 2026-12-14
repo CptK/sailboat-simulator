@@ -46,7 +46,7 @@ clockwise positive. The controllers return degrees again, ready to publish.
 Two places switch to the mathematical orientation, **0 = east, counterclockwise positive**, because
 the physics or the control theory is written that way:
 
-- **The MuJoCo simulation** (`simulation.sailboat_simulation`) models the boat in the world frame
+- **The MuJoCo simulation** (`mujoco_sim.sailboat_simulation`) models the boat in the world frame
   x = east, y = north, with the yaw angle measured from east counterclockwise. It converts to
   compass degrees (`heading = 90° − yaw`) and negates the yaw rate before publishing.
 - **The LQR controller** (`controller.lqr`) solves its gains in the mathematical convention: it

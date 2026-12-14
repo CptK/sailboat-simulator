@@ -68,7 +68,7 @@ Custom ROS2 message definitions for sailboat navigation.
 - RudderAngle, SailAngle control messages
 - Environment setup messages
 
-### [simulation](src/simulation)
+### [mujoco_sim](src/mujoco_sim)
 Physics-based sailboat simulation using MuJoCo.
 - Realistic sail aerodynamics with lift/drag model
 - Boom dynamics with sheet limits
@@ -129,7 +129,7 @@ source install/setup.bash
 The easiest way to run the complete autonomous sailing system:
 
 ```bash
-python scripts/run_simulation.py
+python scripts/sim/run_simulation.py
 ```
 
 This script will:
@@ -139,7 +139,7 @@ This script will:
 4. Record a video of the mission
 5. Automatically terminate when the route is completed
 
-**Configuration:** Edit `scripts/run_simulation.py` to customize:
+**Configuration:** Edit `scripts/sim/run_simulation.py` to customize:
 - Boat starting position
 - Buoy locations and colors
 - Wind direction and speed
@@ -161,20 +161,20 @@ a map: the boat's start, wind, buoys and via points (format in
 [`scenarios/README.md`](scenarios/README.md)).
 
 ```bash
-python scripts/scenario_editor.py my_course --map kornaten       # build one with the mouse
-python scripts/run_simulation_graph.py --scenario zirje_kaprije  # sail a scenario
-python scripts/run_simulation_graph.py --list                    # list scenarios
-python scripts/run_simulation_graph.py --check -s my_course      # validate only
-python scripts/render_maps.py --overview --scenarios             # maps, courses, planned routes
+python scripts/scenarios/scenario_editor.py my_course --map kornaten       # build one with the mouse
+python scripts/sim/run_simulation_graph.py --scenario zirje_kaprije  # sail a scenario
+python scripts/sim/run_simulation_graph.py --list                    # list scenarios
+python scripts/sim/run_simulation_graph.py --check -s my_course      # validate only
+python scripts/scenarios/render_maps.py --overview --scenarios             # maps, courses, planned routes
 ```
 
-To make a map bigger or smaller, run `python scripts/rescale_map.py <map> 1:N`; it
+To make a map bigger or smaller, run `python scripts/scenarios/rescale_map.py <map> 1:N`; it
 also moves every scenario on that map (their positions are in the map's scaled
 metres). To add a map, put the KML in `maps/`, add a catalog entry (for OSM exports: a
 `crop`, and a `scale`) and check it with `render_maps.py <name> --overview`. To add
 a course, use the editor (or copy a file in `scenarios/` and edit it); the run script checks it
 (structure, and that everything is on water) before launching anything, and
-`pytest scripts/test_scenario.py` checks every scenario file.
+`pytest scripts/scenarios/test_scenario.py` checks every scenario file.
 
 A scenario can also hold a race **course** (start line, marks with rounding
 sides, gates, finish line) with the same rules as the Unity game; see
@@ -187,16 +187,16 @@ environment and a starter bot for hackathon participants
 (`pytest src/sim_protocol/test`). Unity serves the protocol today; MuJoCo does
 not yet. [`src/protocol_bridge`](src/protocol_bridge/README.md) lets the navigation stack
 sail the Unity boat: `protocol_bridge_node` takes the simulation node's place
-(`launch_graph.py sim:=unity`), and `scripts/closed_loop.py --sim unity` runs
+(`launch_graph.py sim:=unity`), and `scripts/sim/closed_loop.py --sim unity` runs
 the same nodes deterministically against it. Unity's maps are in the catalog
-as `sprint` and `archipelago` (`scripts/export_unity_maps.py`), its courses in
+as `sprint` and `archipelago` (`scripts/scenarios/export_unity_maps.py`), its courses in
 `scenarios/unity_*.yaml`.
 
 ### LLM pilot
 
 A first step towards vision-language-action models: a Claude model steers the boat
 from the onboard camera image and the instruments, one course change at a time,
-and the regular controller holds each course. `scripts/llm_pilot.py` is the
+and the regular controller holds each course. `scripts/bots/llm_pilot.py` is the
 command line; the code is the `vision_pilot` package in `src/vision_pilot` (a plain
 Python package, not built by colcon):
 
@@ -213,9 +213,9 @@ A new pilot only needs `decide(observation) -> Decision` and `settings() -> dict
 Tests (no API calls): `pytest src/vision_pilot/test`.
 
 ```bash
-python scripts/llm_pilot.py landgraben --target orange                  # paused: sim waits for the model
-python scripts/llm_pilot.py landgraben --target orange --mode realtime  # boat sails on while it thinks
-python scripts/llm_pilot.py landgraben --target orange --pilot scripted # no API: a pilot that knows the way
+python scripts/bots/llm_pilot.py landgraben --target orange                  # paused: sim waits for the model
+python scripts/bots/llm_pilot.py landgraben --target orange --mode realtime  # boat sails on while it thinks
+python scripts/bots/llm_pilot.py landgraben --target orange --pilot scripted # no API: a pilot that knows the way
 ```
 
 Each run writes `runs/llm_<scenario>_<time>/` with every image the model saw
@@ -252,7 +252,7 @@ precedence over the file.
 To manually control the sailboat with UI sliders:
 
 ```bash
-python scripts/play.py
+python scripts/sim/play.py
 ```
 
 Use the sliders in the MuJoCo viewer to control rudder and sail angles directly.
@@ -263,13 +263,13 @@ To test and compare LQR and PID controllers with automatic sail control:
 
 ```bash
 # Test LQR controller (default)
-python scripts/test_controller.py --controller lqr
+python scripts/tuning/heading_test.py --controller lqr
 
 # Test PID controller
-python scripts/test_controller.py --controller pid
+python scripts/tuning/heading_test.py --controller pid
 ```
 
-The script automatically cycles through multiple target headings to evaluate controller performance. Configure test parameters by editing constants at the top of `scripts/test_controller.py`:
+The script automatically cycles through multiple target headings to evaluate controller performance. Configure test parameters by editing constants at the top of `scripts/tuning/heading_test.py`:
 - `DESIRED_HEADINGS`: List of target headings to test
 - `SECONDS_PER_HEADING`: Duration to hold each heading
 - `WIND_DIRECTION_DEG`, `WIND_SPEED_MS`: Wind conditions
@@ -282,7 +282,7 @@ You can also launch nodes separately for development and testing:
 
 ```bash
 # Terminal 1 - Simulation
-ros2 launch simulation simulation.launch.py
+ros2 launch mujoco_sim mujoco_sim.launch.py
 
 # Terminal 2 - Controller
 ros2 launch controller controller.launch.py
@@ -321,7 +321,7 @@ docker pull ghcr.io/cptk/sailboat-simulator:main
 docker run -it --rm ghcr.io/cptk/sailboat-simulator:main
 
 # Inside container, run the simulation
-python3 scripts/run_simulation.py
+python3 scripts/sim/run_simulation.py
 ```
 
 Available tags:
@@ -341,7 +341,7 @@ docker build -t ros_workshop .
 docker run -it --rm ros_workshop
 
 # Inside container, run the simulation
-python scripts/run_simulation.py
+python scripts/sim/run_simulation.py
 ```
 
 The Docker image includes:
@@ -418,7 +418,7 @@ colcon test --packages-select route_planner
 
 # Run pytest directly
 pytest src/route_planner/test/
-pytest src/simulation/test/
+pytest src/mujoco_sim/test/
 ```
 
 ### Code Structure
@@ -427,8 +427,8 @@ pytest src/simulation/test/
 ros_workshop/
 ├── src/
 │   ├── boat_msgs/           # Message definitions
-│   ├── simulation/          # MuJoCo simulation
-│   │   ├── simulation/
+│   ├── mujoco_sim/          # MuJoCo simulation
+│   │   ├── mujoco_sim/
 │   │   │   ├── node.py              # ROS2 node
 │   │   │   ├── sailboat_simulation.py  # High-level interface
 │   │   │   ├── sailboat_physics.py     # Physics models
@@ -450,10 +450,11 @@ ros_workshop/
 │       │   ├── maneuver_action.py  # Tack/jibe maneuvers
 │       │   └── utils.py
 │       └── test/
-├── scripts/
-│   ├── run_simulation.py    # Full system launcher
-│   ├── play.py              # Interactive manual control
-│   └── test_controller.py   # Controller testing/comparison
+├── scripts/                 # Tools, documented in scripts/README.md
+│   ├── sim/                 # Run the simulation: run_simulation_graph.py, closed_loop.py, ...
+│   ├── scenarios/           # Scenario editor, map rendering and rescaling
+│   ├── tuning/              # Controller tests and plant identification
+│   └── bots/                # LLM pilot, checks for bots
 ├── launch/                  # Launch files
 ├── requirements.txt         # Python dependencies
 ├── Dockerfile               # Container configuration
@@ -464,7 +465,7 @@ ros_workshop/
 
 Each package contains detailed READMEs:
 - [boat_msgs/README.md](src/boat_msgs/README.md) - Message definitions
-- [simulation/README.md](src/simulation/README.md) - Physics and rendering
+- [mujoco_sim/README.md](src/mujoco_sim/README.md) - Physics and rendering
 - [controller/README.md](src/controller/README.md) - Control algorithms
 - [route_planner/README.md](src/route_planner/README.md) - Planning logic
 

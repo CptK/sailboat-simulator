@@ -34,9 +34,9 @@ the boat sails on while the pilot thinks, and the answer is acted on when it arr
 From the command line, in the ROS environment (`source install/setup.bash`):
 
 ```sh
-python3 scripts/llm_pilot.py landgraben --target green                     # Claude Haiku
-python3 scripts/llm_pilot.py landgraben --target green --pilot scripted    # no API key
-python3 scripts/llm_pilot.py landgraben --chart --model claude-sonnet-5-5 \\
+python3 scripts/bots/llm_pilot.py landgraben --target green                     # Claude Haiku
+python3 scripts/bots/llm_pilot.py landgraben --target green --pilot scripted    # no API key
+python3 scripts/bots/llm_pilot.py landgraben --chart --model claude-sonnet-5-5 \\
     --instruction "Sail around the big island, ..."
 ```
 
@@ -70,8 +70,8 @@ to `PilotRun.run`. The tests need no API (`pytest src/vision_pilot/test`).
 ## Setup
 
 The package is plain Python, not built by colcon. Importing it puts the repository's ROS
-packages (src/) and scripts/ on sys.path, since the harness uses both. It needs the ROS
-environment for rclpy and the messages.
+packages (src/), scripts/sim/ and scripts/scenarios/ on sys.path, since the harness uses
+them. It needs the ROS environment for rclpy and the messages.
 """
 
 import sys
@@ -79,6 +79,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 """The repository's root."""
-for _pkg in ("simulation", "controller", "route_follower", "graph_route_planner"):
+for _pkg in ("mujoco_sim", "controller", "route_follower", "graph_route_planner"):
     sys.path.insert(0, str(REPO / "src" / _pkg))
-sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "scripts" / "scenarios"))   # scenario.py
+sys.path.insert(0, str(REPO / "scripts" / "sim"))         # closed_loop.py

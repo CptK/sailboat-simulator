@@ -20,14 +20,14 @@ cp .env.example .env               # then set ANTHROPIC_API_KEY=sk-ant-...
 
 ```bash
 # simple target (success check built in)
-python3 scripts/llm_pilot.py landgraben --target green
+python3 scripts/bots/llm_pilot.py landgraben --target green
 
 # free instruction (no automatic success check; ends on "done" or time)
-python3 scripts/llm_pilot.py landgraben --chart --model claude-sonnet-5-5 --effort medium \
+python3 scripts/bots/llm_pilot.py landgraben --chart --model claude-sonnet-5-5 --effort medium \
   --max-time 600 --instruction "Drive around the big island, start on the side with the red buoy ..."
 
 # no API, no cost: a privileged pilot that knows where the target is
-python3 scripts/llm_pilot.py landgraben --target green --pilot scripted
+python3 scripts/bots/llm_pilot.py landgraben --target green --pilot scripted
 ```
 
 Important options (`--help` lists all):
@@ -120,7 +120,7 @@ python3 -c "import json,sys;[print(f\"{(e:=json.loads(l))['t']:6.0f}s {e['turn_d
 
 ## Code structure
 
-- `scripts/llm_pilot.py`: the command line only.
+- `scripts/bots/llm_pilot.py`: the command line only.
 - The code is the `vision_pilot` package in `src/vision_pilot/`. It's a plain Python
   package, not built by colcon.
 
@@ -143,11 +143,11 @@ python3 -c "import json,sys;[print(f\"{(e:=json.loads(l))['t']:6.0f}s {e['turn_d
 ## Scenarios and maps
 
 ```bash
-python3 scripts/scenario_editor.py landgraben                   # edit with the mouse (boat, waypoints, buoys)
-python3 scripts/scenario_editor.py my_course --map kornaten
-python3 scripts/run_simulation_graph.py --check -s landgraben   # validate a scenario
-python3 scripts/render_maps.py landgraben --scenarios           # map with planned routes
-python3 scripts/rescale_map.py kornaten 1:30 --dry-run          # change a map's scale
+python3 scripts/scenarios/scenario_editor.py landgraben                   # edit with the mouse (boat, waypoints, buoys)
+python3 scripts/scenarios/scenario_editor.py my_course --map kornaten
+python3 scripts/sim/run_simulation_graph.py --check -s landgraben   # validate a scenario
+python3 scripts/scenarios/render_maps.py landgraben --scenarios           # map with planned routes
+python3 scripts/scenarios/rescale_map.py kornaten 1:30 --dry-run          # change a map's scale
 ```
 
 - Scenarios: `scenarios/*.yaml`. Maps: `maps/catalog.yaml` and the KML files.
@@ -193,7 +193,7 @@ this explicit wording):
 > on the south side and end between the yellow buoys
 
 Check any run against it (winding angle, sides, closest approach, gate):
-`python3 scripts/check_island_task.py runs/<run>`
+`python3 scripts/bots/check_island_task.py runs/<run>`
 
 | Run (in `runs/`) | Model | Result |
 |---|---|---|

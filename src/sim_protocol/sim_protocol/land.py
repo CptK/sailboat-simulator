@@ -10,7 +10,7 @@ json.dump(to_geojson(grid, "sprint"), f)    # a map file the ROS planner loads
 
 A simulator sends the land as a grid of cells round the course (messages.LandGrid): a cell is
 marked where the water is shallower than the grid's depth, land included. With to_geojson,
-scripts/export_unity_maps.py turns Unity's into this repository's maps.
+scripts/scenarios/export_unity_maps.py turns Unity's into this repository's maps.
 
 Lookups need nothing extra; the polygons need shapely (pip install 'sim-protocol[maps]').
 """

@@ -10,8 +10,9 @@ don't need ROS for it. It contains:
 - the protocol's **message models** (pydantic), the **scenario format** and its checks;
 - **sensor profiles** (`sim_protocol.sensors`): what a policy may know of the race.
 
-Unity's sailing game (`unity-sailboat`) serves the protocol today. MuJoCo (this repository) does
-not yet.
+Unity's sailing game (`unity-sailboat`) serves the protocol. This repository's MuJoCo
+simulation does not: it is the standalone simulator behind the ROS stack, so this package needs
+Unity to sail.
 
 ## Install
 
@@ -101,11 +102,11 @@ sim.load({"map": "sprint", "boat": ..., "course": ...}, name="short")   # a dict
 ```
 
 The client checks a file or dict before sending it, with the same code as the navigation stack
-(`sim_protocol.scenario`, which `scripts/scenario.py` re-exports). It checks the structure and
+(`sim_protocol.scenario`, which `scripts/scenarios/scenario.py` re-exports). It checks the structure and
 the course (a start first, a finish last, sides, lines crossed at an angle). It also checks
 that everything is on water, but only when the map is in this repository's `maps/catalog.yaml`
 and shapely is installed. Unity's `sprint` and `archipelago` are in the catalog too, exported
-from the game (`scripts/export_unity_maps.py`); maps only a simulator knows are checked by that
+from the game (`scripts/scenarios/export_unity_maps.py`); maps only a simulator knows are checked by that
 simulator. A scenario that fails raises `SimError("invalid_scenario")` and is not sent.
 A scenario's `sensors`, `chart` and `instruction` are not sent either: the client keeps them as
 `sim.sensor_profile` (see [Sensor profiles](#sensor-profiles)); the simulator always answers in
@@ -397,7 +398,7 @@ src/sim_protocol/
     client.py               SimClient, SimError, image helpers, check_scenario
     course.py               RaceCourse, course_waypoints and bearing helpers
     land.py                 loaded.land as lookups, polygons and GeoJSON map files
-    scenario.py             the scenario format and its checks (scripts/scenario.py re-exports it)
+    scenario.py             the scenario format and its checks (scripts/scenarios/scenario.py re-exports it)
     sensors.py              sensor profiles: SENSORS, CHART, PRESETS, SensorProfile, view, chart
     env.py                  SailEnv, ProgressReward, OBS_FIELDS (needs gymnasium)
     pilot.py                Autopilot, HeadingController: steer by heading with src/controller

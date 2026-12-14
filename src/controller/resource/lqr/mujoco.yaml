@@ -1,4 +1,4 @@
-# LQR rudder controller for the MuJoCo boat (src/simulation, 2.5 m hull).
+# LQR rudder controller for the MuJoCo boat (src/mujoco_sim, 2.5 m hull).
 #
 # One file per boat type; the controller node picks one with its lqr_config
 # parameter (a name here, or a path). Copy this file to add a boat.

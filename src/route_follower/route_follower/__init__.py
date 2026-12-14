@@ -29,14 +29,14 @@ Land checks need the map (map_path); without one the boat steers as if on open w
 It runs in the full stack with the graph planner:
 
 ```sh
-python scripts/run_simulation_graph.py --scenario landgraben
+python scripts/sim/run_simulation_graph.py --scenario landgraben
 ```
 
 On its own, fed a route by hand:
 
 ```sh
 ros2 launch route_follower route_follower.launch.py map_path:=landgraben
-ros2 topic pub --once /planning/target_route boat_msgs/msg/Route \
+ros2 topic pub --once /planning/target_route boat_msgs/msg/Route \\
   "{waypoints: [{east: -10.0, north: -10.0}, {east: 60.0, north: -10.0}]}"
 ```
 

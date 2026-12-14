@@ -8,7 +8,7 @@ no map: it plans and steers as if there were no land.
     /sense/boat_info       ─┼─> route_planner_node ─┼─> /planning/current_route
     /sense/wind            ─┘                       └─> /planning/route_completed
 
-launch/launch.py runs it with the simulation and the controller (scripts/run_simulation.py). On
+launch/launch.py runs it with the simulation and the controller (scripts/sim/run_simulation.py). On
 maps, graph_route_planner and route_follower do this job instead (launch/launch_graph.py).
 
 ## Running it

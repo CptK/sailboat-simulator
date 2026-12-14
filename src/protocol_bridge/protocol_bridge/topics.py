@@ -1,6 +1,6 @@
 """Which ROS topics a sensor profile gives a policy: one table for the bridge and the checker.
 
-protocol_bridge_node publishes by it, and scripts/check_policy_topics.py checks running nodes
+protocol_bridge_node publishes by it, and scripts/bots/check_policy_topics.py checks running nodes
 against it. There is no ROS here, so tests and scripts can use it anywhere.
 
 ```python

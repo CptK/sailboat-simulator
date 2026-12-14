@@ -1,7 +1,7 @@
 """The run: physics, the controller node and a pilot, on simulated time.
 
 The controller node runs exactly as in the live system, on an in-process bus
-(scripts/closed_loop.py's Bus, SimClock and timers). Tacks are carried out by
+(scripts/sim/closed_loop.py's Bus, SimClock and timers). Tacks are carried out by
 the autopilot here, not by the pilot.
 
 PilotRun builds the world from a scenario and steps it one physics step (5 ms) at a time. Around
@@ -55,9 +55,9 @@ from boat_msgs.msg import BoatInfo, Heading, Wind
 from closed_loop import Bus, SimClock, _parameters, _Timer
 from graph_route_planner.map_loader import load_map
 from scenario import Scenario
-from simulation.build_env import land_from_water, world_half_size_for
-from simulation.recording import Recording, Scene
-from simulation.sailboat_simulation import ONBOARD_CAMERA, SailboatSimulation
+from mujoco_sim.build_env import land_from_water, world_half_size_for
+from mujoco_sim.recording import Recording, Scene
+from mujoco_sim.sailboat_simulation import ONBOARD_CAMERA, SailboatSimulation
 from std_msgs.msg import Bool
 
 from .observation import Decision, Observation
@@ -68,7 +68,7 @@ from .sailing import crosses_wind, guard_heading, wrap180
 from .task import Task
 
 if TYPE_CHECKING:
-    from simulation.minimap import Minimap
+    from mujoco_sim.minimap import Minimap
 
 
 class Pilot(Protocol):
@@ -265,7 +265,7 @@ class PilotRun:
         self.chart: Minimap | None = None
         """The chart, a minimap of the whole map; None without --chart."""
         if chart:
-            from simulation.minimap import Minimap
+            from mujoco_sim.minimap import Minimap
             self.chart = Minimap(chart_size, chart_size, water=self.map.water, boat=self.start,
                                  buoys=buoys, view_size=chart_view)
 

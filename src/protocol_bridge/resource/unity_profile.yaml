@@ -1,6 +1,6 @@
 # The navigation stack's parameters for the Unity game's boat, where they
 # differ from the MuJoCo-tuned defaults in each package's parameters.yaml.
-# scripts/closed_loop.py --sim unity and launch_graph.py sim:=unity apply them
+# scripts/sim/closed_loop.py --sim unity and launch_graph.py sim:=unity apply them
 # (a ROS parameter file: launch layers it over each package's parameters.yaml).
 # Keep each value the type its parameters.yaml gives it (5 is an integer, 5.0 a
 # float): ROS ignores an override of another type.

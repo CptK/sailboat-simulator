@@ -36,7 +36,7 @@ shore, finds a clearly shorter way, or the wind shifts; see graph_route_planner.
 The full simulation stack with this planner:
 
 ```sh
-python scripts/run_simulation_graph.py --scenario landgraben
+python scripts/sim/run_simulation_graph.py --scenario landgraben
 ros2 launch launch/launch_graph.py map:=kornaten     # or launch it directly
 ```
 
@@ -93,8 +93,8 @@ Maps live in the repository's maps/ directory (the sail_maps package), shared wi
 simulation, and maps/catalog.yaml names them: the pond landgraben (and test, the same pond with
 a lake on its island), openwater, the Croatian archipelagos kornaten and zirje_kaprije (from
 OpenStreetMap, scaled 1:30), and the Unity game's archipelago and sprint.
-`python scripts/render_maps.py` draws them all. To add one, see map_loader. MAPS_DIR below says
-where they are found.
+`python scripts/scenarios/render_maps.py` draws them all. To add one, see map_loader. MAPS_DIR
+below says where they are found.
 """
 
 import os

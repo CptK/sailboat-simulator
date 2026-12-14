@@ -1,10 +1,13 @@
 [](){#sim-protocol-page}
 # Simulator protocol
 
-Version **0.2** (draft). One small protocol that every simulator implements
-(MuJoCo here, the Unity game in `unity-sailboat`) and every client speaks: the
-ROS stack through an adapter node, hackathon bots through a Python client
-without ROS, and training code through a Gymnasium wrapper. The design is in
+Version **0.2** (draft). One small protocol between a simulator and its
+clients. The Unity game in `unity-sailboat` serves it, and every client speaks
+it: the ROS stack through an adapter node, hackathon bots through a Python
+client without ROS, and training code through a Gymnasium wrapper. This
+repository's MuJoCo simulation does not serve it: it is the standalone
+simulator behind the ROS stack (`mujoco_sim_node`), kept so the stack runs
+without Unity. The design is in
 [Simulation architecture](https://claude.ai/artifact/4rBvUmr24Wcyx5LPdVSAne);
 the course format it carries is in [`scenarios/README.md`](../scenarios/README.md#course).
 
@@ -72,8 +75,8 @@ converts yaw rate.
 | Time | s | simulated seconds since the last reset |
 | Race clock | s | simulated seconds since the start gun, negative before it |
 
-A value a simulator does not model is `null`, never made up: MuJoCo sails on
-flat water and reports no `heel` and no `depth`.
+A value a simulator does not model is `null`, never made up: a simulator with
+flat water and no depth model reports no `heel` and no `depth`.
 
 ## Session
 
@@ -161,8 +164,6 @@ Standard `options`; a simulator answers `unsupported` for one it does not know:
   the same obstacles for everyone, whatever the seed. With
   `randomise_hazards: true` each authored hazard seed `h` becomes
   `h + seed` instead (routes and schedules stay fixed).
-- MuJoCo has no randomness today (constant wind, flat water), so `seed`
-  changes nothing there.
 
 **`reset`**: `seed` *opt* (0 ≤ seed < 2³¹; default: keep the current one). Puts every boat at
 its start, clears the race, sets the time to 0. Answered with `observe`.
@@ -244,9 +245,9 @@ to `north + (i+1)·cell`; rows run south to north. `mask` is `rows` strings of
 shallower than `depth` metres (land included), `"0"` where it is deeper.
 Outside the grid: unknown. Unity sends it for every map (4 m cells, 200 m
 round the course, `depth` 3, the shallows its own bot avoids in flat water);
-MuJoCo's maps are this repository's, so it need not.
+a simulator whose maps are this repository's need not.
 `sim_protocol.land` turns the grid into lookups and polygons, and
-`scripts/export_unity_maps.py` into map files the planner loads
+`scripts/scenarios/export_unity_maps.py` into map files the planner loads
 (maps/unity_*.geojson).
 
 | Field | Type | |
@@ -386,7 +387,7 @@ session is in the same state as before it. Codes:
 | `unknown_type` | a `type` the simulator does not know | stays |
 | `not_ready` | a request before `hello`, or one that needs a scenario before `load` / `reset` | stays |
 | `unknown_scenario`, `unknown_map` | `load` names something the simulator does not have | stays |
-| `invalid_scenario` | an inline scenario that fails the checks of `scripts/scenario.py` | stays |
+| `invalid_scenario` | an inline scenario that fails the checks of `scripts/scenarios/scenario.py` | stays |
 | `unknown_boat` | a boat id not in the session | stays |
 | `wrong_mode` | `step` in real time | stays |
 | `unsupported` | an option, camera or feature this simulator lacks (e.g. `render` when headless) | stays |
@@ -404,9 +405,7 @@ limits are in `loaded`, so a client never has to find out by saturating.
 A lockstep session with Unity: handshake, a two-boat race on its built-in
 Island Sprint (`RaceMaps.Sprint`, which Unity can load today), one step with
 an action, a camera image. Messages from the client are marked →, from the
-simulator ←. With MuJoCo the same session would load a scenario file such as
-`landgraben_race`, with one boat (`max_boats` 1, no built-in bot), and report
-`heel` and `depth` as null.
+simulator ←.
 
 →
 ```json
@@ -627,7 +626,7 @@ listed.
 | `aground` | `/sense/collision` | keel or hull on the seabed |
 | `capsized` | — (false) | `capsized` |
 | `race.next`, `ocs`, `finished`, `passed` | — (race logic in the stack: roadmap step 6) | `RaceEntrant.NextWaypoint` (course length once `Finished`), `Ocs`, `Finished`, `PassTimes` |
-| `loaded.land` | the map (`map_path`): `maps/unity_<map>.geojson`, exported by `scripts/export_unity_maps.py` | `IslandManager.GetWaterDepth` at each cell's centre |
+| `loaded.land` | the map (`map_path`): `maps/unity_<map>.geojson`, exported by `scripts/scenarios/export_unity_maps.py` | `IslandManager.GetWaterDepth` at each cell's centre |
 | `loaded.buoys` | `/chart/buoys` (JSON, with chart `buoys`) | `RaceMapDefinition.marks` the course does not use (channel buoys, danger marks) and the scenario's `buoys`, spawned as `FloatingMark`s |
 | `loaded.hazards` | `/chart/hazards` (JSON, with chart `hazards`) | `RaceManager.Rocks` (radius × 1.25, the spire's widest waterline) and `RaceManager.Barrels` (`anchor`; radius: the barrel's collider plus `driftRadius`) |
 | `race_clock` | — | `RaceManager.RaceClock` |
@@ -638,9 +637,9 @@ listed.
 | `controller: "builtin"` / `"human"` | — | `CourseAutopilot` / the keyboard's `IBoatControlSource` |
 
 The ROS adapter is `src/protocol_bridge`: `protocol_bridge_node` takes the place of
-`simulation_node` (`launch_graph.py sim:=unity scenario:=…`), steps the
+`mujoco_sim_node` (`launch_graph.py sim:=unity scenario:=…`), steps the
 simulator in lockstep and owns the simulated clock (`/clock`), paced at
-`realtime_factor`; `scripts/closed_loop.py --sim unity` runs the same nodes
+`realtime_factor`; `scripts/sim/closed_loop.py --sim unity` runs the same nodes
 in-process through `protocol_bridge.physics.ProtocolPhysics`, deterministically.
 `loaded.land` reaches the planner as a map file (`maps/unity_<map>.geojson`,
 catalog name = the simulator's map name).
@@ -685,11 +684,10 @@ Each with the recommendation taken in this draft, and the alternative.
    changes).
 8. **Scenarios by name or inline.** *Recommended:* the Python client always
    sends scenarios inline (it reads the YAML and checks it with
-   `scripts/scenario.py`), so a simulator does not need this repository's
+   `scripts/scenarios/scenario.py`), so a simulator does not need this repository's
    `scenarios/`. By name stays allowed for scenarios built into a simulator.
    Maps are by name either way: until the shared maps of roadmap step 7,
-   Unity only knows its own maps and answers `unknown_map` for the KML ones,
-   and MuJoCo does not know Unity's.
+   Unity only knows its own maps and answers `unknown_map` for the KML ones.
 9. **Determinism.** *Recommended:* promise bit-identical replays only for the
    same build on the same machine; across machines, "the same within
    floating-point noise". Unity's physics is not guaranteed bit-identical

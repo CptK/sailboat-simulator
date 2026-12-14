@@ -19,13 +19,13 @@ from typing import TYPE_CHECKING
 import mujoco
 import numpy as np
 
-from simulation.sailboat_simulation import ONBOARD_CAMERA
+from mujoco_sim.sailboat_simulation import ONBOARD_CAMERA
 
 from .sailing import NO_GO_DEG
 
 if TYPE_CHECKING:
-    from simulation.minimap import Minimap
-    from simulation.sailboat_simulation import SailboatSimulation
+    from mujoco_sim.minimap import Minimap
+    from mujoco_sim.sailboat_simulation import SailboatSimulation
 
 DISTANCE_MARKS = (5, 10, 20, 50)
 """Distances (m) marked on the camera image's edges, where the water is that far away."""
@@ -208,7 +208,7 @@ def draw_scale_and_position(chart: np.ndarray, minimap: Minimap, east: float,
     """
     from PIL import Image, ImageDraw, ImageFont
 
-    from simulation.minimap import SCALE_BAR_LENGTHS
+    from mujoco_sim.minimap import SCALE_BAR_LENGTHS
 
     h, w = chart.shape[:2]
     pil = Image.fromarray(chart)

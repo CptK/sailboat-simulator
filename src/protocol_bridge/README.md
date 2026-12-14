@@ -1,12 +1,12 @@
 # protocol_bridge
 
 Puts a simulator that serves the [simulator protocol](../../docs/sim_protocol.md), such as the
-Unity sailing game, in place of the MuJoCo `simulation_node`. The planner, route follower and
+Unity sailing game, in place of `mujoco_sim_node` (MuJoCo). The planner, route follower and
 controller run unchanged and sail the Unity boat: waves, gusts, wind shifts and heel included.
 
 ```bash
 ros2 launch launch/launch_graph.py sim:=unity scenario:=scenarios/unity_sprint.yaml map:=sprint
-python3 scripts/closed_loop.py unity_sprint --sim unity --plot run.png   # no ROS, one process
+python3 scripts/sim/closed_loop.py unity_sprint --sim unity --plot run.png   # no ROS, one process
 ```
 
 - `protocol_bridge_node` publishes the simulation node's `/sense` topics, and as the scenario's

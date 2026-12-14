@@ -9,9 +9,9 @@ def generate_launch_description():
     simulation_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
-                FindPackageShare('simulation'),
+                FindPackageShare('mujoco_sim'),
                 'launch',
-                'simulation.launch.py',
+                'mujoco_sim.launch.py',
             ])
         )
     )

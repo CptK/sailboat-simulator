@@ -52,8 +52,8 @@ max_rudder_angle_deg: 45.0 # optional, default 45
 
 The `plant:` values are the boat's, not a matter of taste: derive them from the physics, as
 `mujoco.yaml` does, or measure them. For a protocol simulator such as Unity,
-`scripts/identify_yaw.py` sails rudder step tests and prints the `plant:` block. The weights are
-tuning; the comments in both files list what other values did.
+`scripts/tuning/identify_yaw.py` sails rudder step tests and prints the `plant:` block. The
+weights are tuning; the comments in both files list what other values did.
 
 `setup.py` installs the files, so after adding one rebuild the package
 (`colcon build --packages-select controller`), unless the workspace is built with

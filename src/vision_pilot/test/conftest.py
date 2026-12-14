@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import vision_pilot  # noqa: E402,F401 - puts src/ packages and scripts/ on sys.path
+import vision_pilot  # noqa: E402,F401 - puts src/ packages and scripts on sys.path
 
 
 @pytest.fixture(scope="module")

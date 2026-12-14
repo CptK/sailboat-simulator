@@ -3,7 +3,7 @@
 This module is the one implementation of the scenario format. It lives in the
 sim_protocol package so that clients without ROS (hackathon bots, training)
 check a scenario exactly as the navigation stack does before sending it inline;
-scripts/scenario.py re-exports it for the repository's scripts.
+scripts/scenarios/scenario.py re-exports it for the repository's scripts.
 
 A scenario is one file in scenarios/ (or anywhere, given by path):
 
@@ -35,7 +35,7 @@ A scenario is one file in scenarios/ (or anywhere, given by path):
     chart: {land: true, marks: true}                # optional: what it knows beforehand
     instruction: Round the top mark to port.        # optional: the task in words
 
-Positions are local (east, north) metres of the map, as scripts/render_maps.py
+Positions are local (east, north) metres of the map, as scripts/scenarios/render_maps.py
 shows them. `load_scenario` checks the file's structure; `check_positions`
 checks that the boat, buoys, via points, course marks and course via points
 are on water.

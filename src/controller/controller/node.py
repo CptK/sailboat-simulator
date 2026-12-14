@@ -57,8 +57,8 @@ class ControllerNode(Node):
     ROS2 node that controls the sailboat's rudder and sail.
 
     Subscribes to:
-        **/sense/boat_info** (BoatInfo): Boat state from simulation (degrees)
-        **/sense/wind** (Wind): Wind conditions from simulation (degrees)
+        **/sense/boat_info** (BoatInfo): Boat state from the simulator (degrees)
+        **/sense/wind** (Wind): Wind conditions from the simulator (degrees)
         **/planning/desired_heading** (Heading): Target heading from planner (degrees)
 
     Publishes:

@@ -22,7 +22,7 @@ which turns the desired heading into rudder and sail commands.
 ```bash
 colcon build --packages-select route_follower
 
-python3 scripts/run_simulation_graph.py                       # the whole stack
+python3 scripts/sim/run_simulation_graph.py                       # the whole stack
 ros2 launch route_follower route_follower.launch.py           # the node alone
 pytest src/route_follower/test                                # needs ROS (rclpy)
 ```

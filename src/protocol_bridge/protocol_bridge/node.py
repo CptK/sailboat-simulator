@@ -1,4 +1,4 @@
-"""The node that puts a protocol simulator, such as the Unity game, in place of simulation_node.
+"""The node that puts a protocol simulator, such as the Unity game, in place of mujoco_sim_node.
 
 It speaks the simulator protocol to the simulator at `url`, and the simulation node's topics to
 the stack, so the planner, the route follower and the controller run unchanged:
@@ -11,7 +11,7 @@ the stack, so the planner, the route follower and the controller run unchanged:
 ## Running it
 
     ros2 launch launch/launch_graph.py sim:=unity scenario:=scenarios/unity_sprint.yaml map:=sprint
-    ros2 run protocol_bridge protocol_bridge_node --ros-args \
+    ros2 run protocol_bridge protocol_bridge_node --ros-args \\
       -p scenario:=scenarios/unity_sprint.yaml
 
 The simulator must already be listening (from a Docker container, Unity on the host is
@@ -44,7 +44,7 @@ Other boats (the sensor boats) are not published.
 With `autopilot` (the default) /sense/boat_info and /sense/wind are published whatever the
 profile says: they are controller_node's inputs, so a policy without instruments (vla) can still
 steer by /planning/desired_heading. A policy node under such a profile must not read them;
-protocol_bridge.topics says what a policy may use, and scripts/check_policy_topics.py checks a
+protocol_bridge.topics says what a policy may use, and scripts/bots/check_policy_topics.py checks a
 running node against it. Set autopilot false when the policy steers /control/* itself.
 
 ## Stepping

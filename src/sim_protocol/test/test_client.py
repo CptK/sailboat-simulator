@@ -263,7 +263,7 @@ def test_unknown_map_is_left_to_the_simulator():
 
 def test_unity_map_is_checked_on_its_export():
     pytest.importorskip("shapely")
-    # "sprint" is Unity's map; maps/unity_sprint.geojson (scripts/export_unity_maps.py) knows its land
+    # "sprint" is Unity's map; maps/unity_sprint.geojson (export_unity_maps.py) knows its land
     parsed = check_scenario(SPRINT_INLINE, "x", check_map=True)
     assert parsed.map == "sprint"
     on_island = {**SPRINT_INLINE, "boat": {"east": 150, "north": -75}}   # Kettle

@@ -19,7 +19,7 @@ flowchart LR
     bot -- simulator protocol --> unity
     gym -- simulator protocol --> unity
     ros -- protocol_bridge_node --> unity
-    ros -- simulation_node --> mujoco
+    ros -- mujoco_sim_node --> mujoco
 ```
 
 The **simulator protocol** is JSON over a WebSocket: load a race, step time,
@@ -50,9 +50,9 @@ also the interface your own bot programs against.
 | `src/sim_protocol` | The protocol in Python: client, message models, course and land helpers, Gymnasium environment, starter bot. No ROS needed. |
 | `src/protocol_bridge` | `protocol_bridge_node`: a protocol simulator (Unity) in place of the MuJoCo simulation node, so the ROS stack sails it unchanged. |
 | `src/graph_route_planner`, `src/route_follower`, `src/controller` | The navigation stack. |
-| `src/simulation` | The MuJoCo simulator and its ROS node. |
+| `src/mujoco_sim` | The MuJoCo simulator and its ROS node. |
 | `scenarios/`, `maps/` | Races and the water they are sailed on, including Unity's maps exported from the game. |
-| `scripts/` | Running things: `closed_loop.py` (stack and simulator in one process), `unity_live.sh` (the stack beside Unity, in Docker), `run_simulation_graph.py`, map tools. |
+| `scripts/` | [Tools](../scripts/README.md): running the simulation (`sim/`), scenario and map tools (`scenarios/`), controller tuning (`tuning/`), bot checks and the LLM pilot (`bots/`). |
 
 The main [README](../README.md) covers the ROS stack with MuJoCo: installing ROS
 2, building, Docker images.

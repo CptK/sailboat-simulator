@@ -524,7 +524,8 @@ def overview_page(nodes: list[RosNode], msg_names: set[str]) -> str:
     md += ["```", ""]
     md += ["Each arrow is the topics one node publishes and the other subscribes to. "
            "Not all of them run together: "
-           "`simulation_node` (MuJoCo) and `protocol_bridge_node` (a protocol simulator such as Unity) "
+           "`mujoco_sim_node` (MuJoCo) and `protocol_bridge_node` "
+           "(a protocol simulator such as Unity) "
            "are alternatives, as are `route_planner_node` (plans and steers) and "
            "`graph_route_planner_node` with `route_follower_node`. Topics only one side of "
            "the stack touches are in the tables below.", ""]

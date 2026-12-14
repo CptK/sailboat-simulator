@@ -25,7 +25,7 @@ colcon build --packages-select controller
 ros2 launch controller controller.launch.py
 ros2 topic pub -1 /planning/desired_heading boat_msgs/msg/Heading "{heading: 90.0}"
 
-python scripts/test_controller.py --controller lqr    # or pid: a heading test in MuJoCo, no ROS
+python scripts/tuning/heading_test.py --controller lqr    # or pid: a heading test in MuJoCo, no ROS
 ```
 
 Parameters are in [`resource/parameters.yaml`](resource/parameters.yaml), the LQR configs per boat

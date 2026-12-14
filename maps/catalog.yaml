@@ -3,15 +3,15 @@
 # Use a name anywhere a map is expected:
 #   map: <name> in a scenario file (scenarios/*.yaml)
 #   ros2 launch launch/launch_graph.py map:=<name>
-#   the map_path parameter of simulation_node and graph_route_planner_node
-#   python scripts/render_maps.py <name>                      (to look at it)
+#   the map_path parameter of mujoco_sim_node and graph_route_planner_node
+#   python scripts/scenarios/render_maps.py <name>                      (to look at it)
 #
 # Entry fields:
 #   file:      KML file in this directory (hand-drawn, or an OpenStreetMap
 #              coastline export from overpass-turbo with natural=coastline)
 #   scale:     multiply real distances by this; 0.02 means 1:50. The boat is
 #              not scaled, so this shrinks an archipelago to sailable size.
-#              To change it, use scripts/rescale_map.py <name> 1:N: it also
+#              To change it, use scripts/scenarios/rescale_map.py <name> 1:N: it also
 #              moves every scenario on the map, which a plain edit would not.
 #   crop:      [lon_min, lat_min, lon_max, lat_max] in degrees: the area kept.
 #              Its centre becomes local (0, 0). OSM exports need one whenever
@@ -53,7 +53,7 @@ zirje_kaprije:
   simplify: 0.5
   min_area: 2.77778
 
-# --- exported from the Unity simulator (scripts/export_unity_maps.py) ---
+# --- exported from the Unity simulator (scripts/scenarios/export_unity_maps.py) ---
 
 archipelago:
   file: unity_archipelago.geojson

@@ -22,8 +22,8 @@ camera image, chart, instruments ──> pilot ──> turn ──> autopilot (c
 
 ```bash
 source install/setup.bash
-python3 scripts/llm_pilot.py landgraben --target green --pilot scripted   # no API key
-python3 scripts/llm_pilot.py landgraben --target green                    # Claude Haiku
+python3 scripts/bots/llm_pilot.py landgraben --target green --pilot scripted   # no API key
+python3 scripts/bots/llm_pilot.py landgraben --target green                    # Claude Haiku
 pytest src/vision_pilot/test                                              # no API calls
 ```
 

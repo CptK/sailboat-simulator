@@ -142,14 +142,14 @@ container. If this repository is not at `../sailboat-simulator`, choose
 
 ### By hand
 
-The menu runs [`scripts/unity_live.sh`](../scripts/unity_live.sh); with the
+The menu runs [`scripts/sim/unity_live.sh`](../scripts/sim/unity_live.sh); with the
 server already started (step 1, in the editor):
 
 ```bash
-scripts/unity_live.sh                                  # scenarios/unity_sprint.yaml
-scripts/unity_live.sh unity_archipelago opponent:=true
-scripts/unity_live.sh unity_sprint seed:=3 wave_height:=1.5 hazards:=true
-scripts/unity_live.sh --stop
+scripts/sim/unity_live.sh                                  # scenarios/unity_sprint.yaml
+scripts/sim/unity_live.sh unity_archipelago opponent:=true
+scripts/sim/unity_live.sh unity_sprint seed:=3 wave_height:=1.5 hazards:=true
+scripts/sim/unity_live.sh --stop
 ```
 
 Extra arguments are launch arguments of `launch/launch_graph.py`, which also
@@ -161,16 +161,16 @@ ros2 launch launch/launch_graph.py sim:=unity scenario:=scenarios/unity_sprint.y
 
 ### Deterministic runs, results and videos
 
-`scripts/closed_loop.py` runs the planner, follower and controller in one
+`scripts/sim/closed_loop.py` runs the planner, follower and controller in one
 process with the simulator in lockstep, as fast as it steps. Use it to compare
 parameter changes or weather, and to record videos (the server needs graphics
 for that: leave out `-nographics`).
 
 ```bash
-python3 scripts/closed_loop.py unity_sprint --sim unity --plot run.png
-python3 scripts/closed_loop.py unity_sprint --sim unity --wind 0 14 --wave-height 1.5 --opponent
-python3 scripts/closed_loop.py unity_sprint --sim unity --video run.mp4 --camera chase
-python3 scripts/closed_loop.py unity_sprint --sim unity --set-controller lqr_config=my_boat.yaml
+python3 scripts/sim/closed_loop.py unity_sprint --sim unity --plot run.png
+python3 scripts/sim/closed_loop.py unity_sprint --sim unity --wind 0 14 --wave-height 1.5 --opponent
+python3 scripts/sim/closed_loop.py unity_sprint --sim unity --video run.mp4 --camera chase
+python3 scripts/sim/closed_loop.py unity_sprint --sim unity --set-controller lqr_config=my_boat.yaml
 ```
 
 It prints the race result (finish time, marks touched, groundings) and the
@@ -182,7 +182,7 @@ was measured with rudder step tests; after a change to the boat's physics,
 measure it again and copy the printed `plant:` values into that file:
 
 ```bash
-python3 scripts/identify_yaw.py            # both physics profiles, ~1 min headless
+python3 scripts/tuning/identify_yaw.py            # both physics profiles, ~1 min headless
 ```
 
 ## Maps and scenarios
@@ -191,7 +191,7 @@ Unity's maps `sprint` (Island Sprint) and `archipelago` are in this
 repository too, exported from the game (`maps/unity_sprint.geojson`,
 `maps/unity_archipelago.geojson`, catalogued as `sprint` and `archipelago`).
 Unity sends each map's land with every `load`, and
-[`scripts/export_unity_maps.py`](../scripts/export_unity_maps.py) turns that into
+[`scripts/scenarios/export_unity_maps.py`](../scripts/scenarios/export_unity_maps.py) turns that into
 these files; rerun it when a map changes in the game.
 
 A client loads either a race the game knows by name (`sprint`,

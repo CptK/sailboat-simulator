@@ -235,7 +235,7 @@ def choose_heading(clearance: Clearance, east: float, north: float, desired: flo
 class TurnModel:
     """Where the boat goes during a tack or jibe, roughly.
 
-    Fitted to 21 maneuvers sailed in the simulation (scripts/closed_loop.py):
+    Fitted to 21 maneuvers sailed in the simulation (scripts/sim/closed_loop.py):
     the heading barely moves for the first second or so — the rudder slews
     and the controller builds the turn — so the boat carries on along its old
     course, then comes round quickly. Its mean error against those tracks was

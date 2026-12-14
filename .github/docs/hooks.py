@@ -5,9 +5,11 @@
 - Generates the "ROS system" section from the code (ros_system.py): a page
   per node, an overview, the messages and the API reference of every package
   (mkdocstrings), added to the nav after Reference.
+- Generates the "Scripts" section from the scripts' docstrings (scripts_pages.py),
+  with scripts/README.md as its overview, added after "ROS system".
 - Rewrites relative links that leave docs/ (to code, scenario files, other
-  READMEs): to the page when the target is on the site, otherwise to the file
-  on GitHub.
+  READMEs): to the page when the target is on the site (a script: its section
+  of the Scripts pages), otherwise to the file on GitHub.
 """
 
 from __future__ import annotations
@@ -21,11 +23,13 @@ from mkdocs.structure.files import File
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ros_system  # noqa: E402
+import scripts_pages  # noqa: E402
 
 #: site page -> the repository file it is made from (outside docs/)
 EXTRA_PAGES = {
     "python-client.md": "src/sim_protocol/README.md",
     "scenarios.md": "scenarios/README.md",
+    "scripts/index.md": "scripts/README.md",
 }
 
 LINK = re.compile(r"(\]\()([^)\s]+)(\))")
@@ -39,6 +43,9 @@ def _root(config) -> Path:
 #: site page -> Markdown generated from the code, filled by on_config
 GENERATED: dict[str, str] = {}
 
+#: repository path of a script -> "site page#anchor" of its section, filled by on_config
+SCRIPTS: dict[str, str] = {}
+
 
 def on_config(config):
     pages, nav, other_api = ros_system.pages(_root(config), config.repo_url)
@@ -50,6 +57,11 @@ def on_config(config):
             config.nav[titles.index(section)][section].extend(entries)
     at = titles.index("Reference") + 1 if "Reference" in titles else len(config.nav)
     config.nav.insert(at, {"ROS system": nav})
+    script_pages, script_nav, found = scripts_pages.pages(_root(config), config.repo_url)
+    GENERATED.update(script_pages)
+    SCRIPTS.clear()
+    SCRIPTS.update(found)
+    config.nav.insert(at + 1, {"Scripts": ["scripts/index.md", *script_nav]})
     return config
 
 
@@ -85,7 +97,10 @@ def on_page_markdown(markdown, page, config, files):
         path, _, anchor = target.partition("#")
         repo_path = posixpath.normpath(posixpath.join(here, path)) if path else _origin(page.file.src_uri)
         anchor = "#" + anchor if anchor else ""
-        if repo_path in by_origin:                       # a page on the site
+        if repo_path in SCRIPTS and not anchor:          # a script: its section
+            page_uri, _, script_anchor = SCRIPTS[repo_path].partition("#")
+            new = posixpath.relpath(page_uri, page_dir or ".") + "#" + script_anchor
+        elif repo_path in by_origin:                     # a page on the site
             new = posixpath.relpath(by_origin[repo_path], page_dir or ".") + anchor
         elif repo_path.startswith("docs/") and (root / repo_path).exists():
             return match.group(0)                         # an image or file in docs/: MkDocs copies it
