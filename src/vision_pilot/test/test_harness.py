@@ -66,10 +66,12 @@ def test_realtime_mode_sails_on_while_the_pilot_thinks(make_run):
     assert len(times) >= 3
     # The next request goes out when the answer arrives: ~0.4 s of sailing apart.
     assert min(b - a for a, b in zip(times, times[1:])) >= 0.3
-    # Each decision is acted on ~0.4 s after its image, where the boat then was.
+    # Each decision is acted on where the boat then was: at least the pilot's 0.4 s after its
+    # image, plus the time the image took to render (the boat sails on meanwhile). Rendering
+    # is slow where OpenGL is software (osmesa in CI), so only the lower bound is tight.
     for d in result.decisions:
-        assert d.age == pytest.approx(0.4, abs=0.15)
-    assert result.summary()["age_max"] == pytest.approx(0.4, abs=0.15)
+        assert 0.35 <= d.age <= 1.0
+    assert 0.35 <= result.summary()["age_max"] <= 1.0
 
 
 def test_paused_mode_acts_on_a_decision_where_it_was_taken(make_run):
