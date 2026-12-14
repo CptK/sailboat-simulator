@@ -53,9 +53,15 @@ The others need only the Python packages of `requirements.txt`.
 
 ## Tests
 
-The tests sit beside the scripts they test:
+[run_tests.sh](run_tests.sh) runs every test suite of the repository, the packages' and the
+scripts', each in its own pytest run, and exits 1 if any failed. CI runs it in every image it
+builds (`.github/workflows/docker-publish.yml`) and tags the image only if all pass.
 
 ```bash
-pytest scripts/scenarios                  # scenario files, the editor, rescale_map
-pytest scripts/sim/test_closed_loop.py    # needs ROS
+scripts/run_tests.sh                      # all suites; needs ROS
+scripts/run_tests.sh scripts              # only the scripts' tests
+docker run --rm ghcr.io/cptk/sailboat-simulator:main bash scripts/run_tests.sh
 ```
+
+The scripts' tests sit beside the scripts they test: `scenarios/test_*.py` (scenario files, the
+editor, rescale_map) and `sim/test_closed_loop.py` (needs ROS).

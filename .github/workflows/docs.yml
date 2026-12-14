@@ -15,6 +15,7 @@ on:
       - .github/workflows/docs.yml
       - scenarios/README.md
       - src/sim_protocol/README.md
+      - scripts/**                  # the Scripts pages: scripts/README.md and docstrings
       - src/**/*.py                 # the ROS system pages: docstrings, topics, parameters
       - src/*/resource/parameters.yaml
       - src/*/msg/*.msg
@@ -27,6 +28,7 @@ on:
       - .github/workflows/docs.yml
       - scenarios/README.md
       - src/sim_protocol/README.md
+      - scripts/**                  # the Scripts pages: scripts/README.md and docstrings
       - src/**/*.py                 # the ROS system pages: docstrings, topics, parameters
       - src/*/resource/parameters.yaml
       - src/*/msg/*.msg

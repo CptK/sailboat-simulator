@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src" / "sim_protocol"))
-sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "scripts" / "scenarios"))
 
 from sim_protocol import (  # noqa: E402
     PROTOCOL_VERSION, Action, Error, Hello, Observation, Step, parse_client, parse_sim,

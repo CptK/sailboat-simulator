@@ -73,7 +73,12 @@ def test_missing_dotenv_is_fine(tmp_path):
     assert load_dotenv(tmp_path / "nope.env") == []
 
 
-def test_dotenv_is_ignored_by_git_and_docker():
+@pytest.mark.skipif(not (REPO / ".git").exists(),
+                    reason="not a git checkout (the Docker image has no .git)")
+def test_dotenv_is_ignored_by_git():
     assert subprocess.run(["git", "check-ignore", "-q", ".env"], cwd=REPO).returncode == 0
     assert subprocess.run(["git", "check-ignore", "-q", ".env.example"], cwd=REPO).returncode == 1
+
+
+def test_dotenv_is_ignored_by_docker():
     assert ".env" in (REPO / ".dockerignore").read_text().split()

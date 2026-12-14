@@ -410,16 +410,14 @@ Throughout the system:
 ### Running Tests
 
 ```bash
-# Test all packages
-colcon test
-
-# Test specific package
-colcon test --packages-select route_planner
-
-# Run pytest directly
-pytest src/route_planner/test/
-pytest src/mujoco_sim/test/
+scripts/run_tests.sh                    # every test suite, each in its own pytest run
+scripts/run_tests.sh src/mujoco_sim     # only the suites under this path
+pytest src/route_planner/test/          # one suite directly
 ```
+
+`run_tests.sh` needs the built workspace (`colcon build`), or run it in the Docker image:
+`docker run --rm ghcr.io/cptk/sailboat-simulator:main bash scripts/run_tests.sh`. CI runs it in
+every image it builds, and publishes the image only if all suites pass.
 
 ### Code Structure
 

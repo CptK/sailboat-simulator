@@ -275,11 +275,11 @@ def test_scripts_scenario_is_the_package_module():
     import importlib
     import sys
 
-    sys.path.insert(0, str(REPO / "scripts"))
+    sys.path.insert(0, str(REPO / "scripts" / "scenarios"))
     try:
         shim = importlib.import_module("scenario")
     finally:
-        sys.path.remove(str(REPO / "scripts"))
+        sys.path.remove(str(REPO / "scripts" / "scenarios"))
     assert shim.load_scenario is scenario_format.load_scenario
     assert shim._course is scenario_format._course
     assert shim.SCENARIOS_DIR == REPO / "scenarios" == scenario_format.SCENARIOS_DIR
